@@ -2,6 +2,7 @@ extends Node3D
 
 const Blocks = preload("res://game/blocks.gd")
 const Road = preload("res://game/road.gd")
+const StreetFont = preload("res://fonts/vcrosdmonorus_vhsicons.ttf")
 
 const QUEUE_SIZE := 5
 const DRIVER_OFFSET_Z := -1.15
@@ -72,6 +73,7 @@ func _build_platform() -> void:
 
 func _street_label(text_value: String, center: Vector3, pixel_scale: float) -> Label3D:
 	var sign_text := Label3D.new()
+	sign_text.font = StreetFont
 	sign_text.text = text_value
 	sign_text.font_size = 28
 	sign_text.pixel_size = pixel_scale

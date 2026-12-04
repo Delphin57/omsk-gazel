@@ -1,21 +1,37 @@
 shader_type canvas_item;
 render_mode unshaded;
 
-uniform sampler2D scene_color : hint_screen_texture, repeat_disable, filter_linear;
+uniform sampler2D scene_color : hint_screen_texture, repeat_disable, filter_nearest;
 uniform float strength : hint_range(0.0, 1.0) = 0.0;
 
+float bayer_cell(vec2 pixel) {
+	vec2 parity = mod(pixel, 2.0);
+	return 2.0 * mod(parity.x + parity.y, 2.0) + parity.y;
+}
+
 void fragment() {
-	vec2 ray = SCREEN_UV - vec2(0.5, 0.47);
-	float periphery = smoothstep(0.13, 0.53, length(ray * vec2(1.0, 0.82)));
-	vec3 sharp = textureLod(scene_color, SCREEN_UV, 0.0).rgb;
-	vec3 streak = vec3(0.0);
-	float total_weight = 0.0;
-	for (int sample_index = 0; sample_index < 11; sample_index++) {
-		float sample_offset = float(sample_index) * 0.2 - 1.0;
-		float weight = 1.0 - 0.55 * abs(sample_offset);
-		vec2 uv = SCREEN_UV - ray * sample_offset * (0.25 * strength * periphery);
-		streak += textureLod(scene_color, uv, 0.0).rgb * weight;
-		total_weight += weight;
+	vec2 grid = vec2(round(180.0 * SCREEN_PIXEL_SIZE.y / SCREEN_PIXEL_SIZE.x), 180.0);
+	vec2 pixel = floor(SCREEN_UV * grid);
+	vec2 uv = (pixel + 0.5) / grid;
+	vec3 color = textureLod(scene_color, uv, 0.0).rgb;
+
+	vec2 ray = uv - vec2(0.5, 0.47);
+	float periphery = smoothstep(0.16, 0.57, length(ray * vec2(1.0, 0.83)));
+	if (strength > 0.008 && periphery > 0.0) {
+		vec2 stride = ray * (0.022 * strength * periphery);
+		vec3 blur = 4.0 * color;
+		for (int i = 1; i <= 3; i++) {
+			float offset = float(i);
+			blur += (4.0 - offset) * (textureLod(scene_color, uv - stride * offset, 0.0).rgb + textureLod(scene_color, uv + stride * offset, 0.0).rgb);
+		}
+		color = mix(color, blur / 16.0, periphery * strength * 0.88);
 	}
-	COLOR = vec4(mix(sharp, streak / total_weight, periphery * smoothstep(0.0, 0.55, strength)), 1.0);
+
+	float luma = dot(color, vec3(0.299, 0.587, 0.114));
+	color = mix(color, vec3(luma), 0.16);
+	color *= mix(vec3(1.0), vec3(0.89, 0.91, 0.90), smoothstep(0.24, 0.72, length(ray)));
+	float dither = (4.0 * bayer_cell(pixel) + bayer_cell(floor(pixel * 0.5)) + 0.5) / 16.0 - 0.5;
+	vec3 perceptual = pow(clamp(color, 0.0, 1.0), vec3(0.85));
+	vec3 posterized = clamp(floor(perceptual * 31.0 + 0.5 + dither) / 31.0, 0.0, 1.0);
+	COLOR = vec4(pow(posterized, vec3(1.0 / 0.85)), 1.0);
 }

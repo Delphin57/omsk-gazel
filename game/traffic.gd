@@ -25,6 +25,8 @@ class Car:
 
 
 var _cars: Array[Car] = []
+var _clear_left_from := INF
+var _clear_left_until := -INF
 var _rng := RandomNumberGenerator.new()
 var _highlight := Blocks.material(Color("fce073"))
 var _paint: Array[StandardMaterial3D] = [
@@ -61,7 +63,7 @@ func boost_car_ahead(lane: int) -> bool:
 	return true
 
 
-func advance(delta: float, player_speed: float, player_lane: int, parked: bool, rival_gap: float = INF, rival_lane: int = -1) -> bool:
+func advance(delta: float, player_speed: float, player_lane: int, parked: bool, road: Road, progress: float, rival_gap: float = INF, rival_lane: int = -1) -> bool:
 	_cars.sort_custom(func(a: Car, b: Car) -> bool: return a.gap > b.gap)
 	var lead_gaps: Array[float] = [INF, INF, INF, INF]
 	var collided := false
@@ -73,6 +75,9 @@ func advance(delta: float, player_speed: float, player_lane: int, parked: bool, 
 				desired_gap = maxf(desired_gap, rival_gap + CAR_SPACING)
 			else:
 				desired_gap = minf(desired_gap, rival_gap - CAR_SPACING)
+		var previous_position := progress - player_speed * delta + car.gap
+		if car.lane == 0 and previous_position < _clear_left_from:
+			desired_gap = minf(desired_gap, _clear_left_from - progress - 0.25)
 		car.gap = minf(desired_gap, lead_gaps[car.lane] - CAR_SPACING)
 		if not parked and car.lane == player_lane and absf(car.gap) < CONTACT_GAP:
 			car.gap = CONTACT_GAP if car.gap >= 0.0 else -CONTACT_GAP
@@ -86,12 +91,37 @@ func advance(delta: float, player_speed: float, player_lane: int, parked: bool, 
 			car.mesh.material_override = car.color
 	for car in _cars:
 		if car.gap < FAR_BEHIND or car.gap > FAR_AHEAD:
-			_recycle(car, parked)
-		car.mesh.position.z = -car.gap
+			_recycle(car, parked, progress)
+		# A player can drive into the cleared section while a car waits at its entrance.
+		if car.lane == 0 and _in_left_reservation(progress + car.gap):
+			car.gap = _clear_left_from - progress - 0.25
+	place_cars(road, progress)
 	return collided
 
 
-func _recycle(car: Car, parked: bool) -> void:
+func place_cars(road: Road, progress: float) -> void:
+	for car in _cars:
+		car.mesh.transform = road.sample(progress + car.gap, Road.lane_center(car.lane)).translated_local(Vector3(0, 0.675, 0))
+
+
+func reserve_left(from_progress: float, until_progress: float, player_progress: float) -> void:
+	_clear_left_from = from_progress
+	_clear_left_until = until_progress
+	for car in _cars:
+		if car.lane == 0 and _in_left_reservation(player_progress + car.gap):
+			_recycle(car, false, player_progress)
+
+
+func release_left() -> void:
+	_clear_left_from = INF
+	_clear_left_until = -INF
+
+
+func _in_left_reservation(progress: float) -> bool:
+	return progress >= _clear_left_from and progress <= _clear_left_until
+
+
+func _recycle(car: Car, parked: bool, player_progress: float) -> void:
 	var direction := -1.0 if parked else 1.0
 	var gap := -65.0 - _rng.randf_range(0, 7) if parked else 94.0 + _rng.randf_range(0, 17)
 	var same_lane: Array[Car] = []
@@ -102,6 +132,11 @@ func _recycle(car: Car, parked: bool) -> void:
 	for other in same_lane:
 		if absf(gap - other.gap) < SPAWN_SPACING:
 			gap = other.gap + direction * SPAWN_SPACING
+	if car.lane == 0 and _in_left_reservation(player_progress + gap):
+		gap = _clear_left_until - player_progress + SPAWN_SPACING
+		for other in same_lane:
+			if absf(gap - other.gap) < SPAWN_SPACING:
+				gap = other.gap + SPAWN_SPACING
 	car.gap = gap
 	car.speed = _rng.randf_range(TRAFFIC_SPEED_MIN, TRAFFIC_SPEED_MAX)
 	car.touching = false

@@ -11,6 +11,7 @@ const CAPACITY := SEAT_ROWS * SEATS_PER_ROW
 var _head := Node3D.new()
 var _camera := Camera3D.new()
 var _occupants: Array[MeshInstance3D] = []
+var _lane_offset := 0.0
 
 
 func _ready() -> void:
@@ -32,9 +33,10 @@ func look(motion: Vector2) -> void:
 	_camera.rotation.x = clampf(_camera.rotation.x - motion.y * MOUSE_SENSITIVITY, -1.40, 1.40)
 
 
-func place(lane: int, parked: bool, delta: float) -> void:
+func place(frame: Transform3D, lane: int, parked: bool, delta: float) -> void:
 	var target_x := Road.PARKING_X if parked else Road.lane_center(lane)
-	position.x = move_toward(position.x, target_x, 19.0 * delta)
+	_lane_offset = move_toward(_lane_offset, target_x, 19.0 * delta)
+	transform = frame.translated_local(Vector3(_lane_offset, 0, 0))
 
 
 func set_passengers(count: int) -> void:

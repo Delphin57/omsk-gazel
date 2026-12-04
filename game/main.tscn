@@ -1,4 +1,4 @@
-[gd_scene load_steps=13 format=3]
+[gd_scene load_steps=11 format=3]
 
 [ext_resource type="Script" path="res://game/route.gd" id="1_route"]
 [ext_resource type="Script" path="res://game/road.gd" id="2_road"]
@@ -10,26 +10,20 @@
 [ext_resource type="Script" path="res://game/race_gates.gd" id="9_gates"]
 [ext_resource type="Script" path="res://game/speed_view.gd" id="10_speed"]
 
-[sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_city"]
-sky_top_color = Color(0.31, 0.51, 0.61, 1)
-sky_horizon_color = Color(0.76, 0.80, 0.72, 1)
-ground_bottom_color = Color(0.23, 0.32, 0.32, 1)
-ground_horizon_color = Color(0.77, 0.84, 0.78, 1)
-sun_angle_max = 18.0
-
-[sub_resource type="Sky" id="Sky_city"]
-sky_material = SubResource("ProceduralSkyMaterial_city")
-
 [sub_resource type="Environment" id="Environment_city"]
 resource_local_to_scene = true
-background_mode = 2
-sky = SubResource("Sky_city")
+background_mode = 1
+background_color = Color(0.56, 0.59, 0.57, 1)
 ambient_light_source = 2
-ambient_light_color = Color(0.76, 0.87, 0.94, 1)
-ambient_light_energy = 0.53
+ambient_light_color = Color(0.78, 0.83, 0.83, 1)
+ambient_light_energy = 0.57
 fog_enabled = true
-fog_light_color = Color(0.64, 0.73, 0.72, 1)
-fog_density = 0.0077
+fog_mode = 1
+fog_light_color = Color(0.56, 0.59, 0.57, 1)
+fog_density = 1.0
+fog_depth_begin = 5.0
+fog_depth_end = 66.0
+fog_depth_curve = 0.82
 
 [node name="OmskGazel" type="Node3D"]
 script = ExtResource("1_route")
@@ -39,10 +33,10 @@ environment = SubResource("Environment_city")
 
 [node name="Sun" type="DirectionalLight3D" parent="."]
 rotation = Vector3(-0.74, -0.70, 0)
-light_color = Color(1, 0.89, 0.73, 1)
-light_energy = 0.87
+light_color = Color(0.94, 0.88, 0.77, 1)
+light_energy = 0.72
 shadow_enabled = true
-directional_shadow_max_distance = 62.0
+directional_shadow_max_distance = 54.0
 
 [node name="Road" type="Node3D" parent="."]
 script = ExtResource("2_road")
