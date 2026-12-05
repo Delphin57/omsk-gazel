@@ -4,5 +4,4 @@
 
 [resource]
 script = ExtResource("1_effects")
-color_levels = 4
-line_speed = 3.0
+line_speed = 2.0

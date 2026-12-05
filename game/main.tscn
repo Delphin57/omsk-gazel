@@ -12,7 +12,7 @@
 [ext_resource type="Script" uid="uid://d2xixb730q4q" path="res://game/menu.gd" id="11_menu"]
 [ext_resource type="Script" uid="uid://bifbrsfxc5epn" path="res://game/race_intro.gd" id="12_intro"]
 [ext_resource type="Script" uid="uid://o3p0uflmjxuy" path="res://game/route_sequence.gd" id="13_sequence"]
-[ext_resource type="Resource" path="res://game/visual_effects.tres" id="14_effects"]
+[ext_resource type="Resource" uid="uid://cucfwp83xl0uf" path="res://game/visual_effects.tres" id="14_effects"]
 
 [sub_resource type="Environment" id="Environment_city"]
 resource_local_to_scene = true
