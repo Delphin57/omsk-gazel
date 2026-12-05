@@ -3,6 +3,7 @@ extends Node3D
 const Blocks = preload("res://game/blocks.gd")
 const Road = preload("res://game/road.gd")
 const Cab = preload("res://game/cab.gd")
+const Passenger = preload("res://game/passenger.gd")
 const ModelParts = preload("res://game/model_parts.gd")
 const PLATFORM = preload("res://new_models/ostanovka_wip (2).fbx")
 const StreetFont = preload("res://fonts/vcrosdmonorus_vhsicons.ttf")
@@ -11,15 +12,16 @@ const QUEUE_SIZE := 5
 const DRIVER_OFFSET_Z := -1.15
 const PLATFORM_X := Road.CURB_X + 0.54
 const CAB_OFFSET := Vector3(Road.PARKING_X - PLATFORM_X, 0, -DRIVER_OFFSET_Z)
-const DOOR_STEP := CAB_OFFSET + Cab.DOOR_STEP
-const DOOR_INSIDE := CAB_OFFSET + Cab.DOOR_INSIDE
-const DOOR_APPROACH := Vector3(0.28, 0.68, DOOR_STEP.z)
+const SIDEWALK_Y := 0.10
+const DOOR_STEP := CAB_OFFSET + Cab.DOOR_STEP - Vector3.UP * 0.58
+const DOOR_INSIDE := CAB_OFFSET + Cab.DOOR_INSIDE - Vector3.UP * 0.58
+const DOOR_APPROACH := Vector3(0.28, SIDEWALK_Y, DOOR_STEP.z)
 
 var queue_taken_by_rival := false
 
 var _stop_name: Label3D
-var _boarding: Array[MeshInstance3D] = []
-var _leaving: Array[MeshInstance3D] = []
+var _boarding: Array[Passenger] = []
+var _leaving: Array[Passenger] = []
 var _exit_total := 0
 var _board_total := 0
 var _board_from_front := false
@@ -35,20 +37,31 @@ func _ready() -> void:
 func place_platform(stop_name: String, distance: float) -> void:
 	_stop_name.text = stop_name
 	position.z = DRIVER_OFFSET_Z - distance
-	prepare_service(0, QUEUE_SIZE)
+	prepare_service(PackedInt32Array(), QUEUE_SIZE)
 	show()
 
 
-func prepare_service(exit_total: int, board_total: int, board_from_front: bool = false) -> void:
-	_exit_total = exit_total
+func prepare_service(exiting_models: PackedInt32Array, board_total: int, board_from_front: bool = false) -> void:
+	_exit_total = exiting_models.size()
 	_board_total = board_total
 	_board_from_front = board_from_front
+	for index in _exit_total:
+		if index == _leaving.size():
+			var leaving := Passenger.new()
+			leaving.name = "LeavingPassenger%d" % index
+			add_child(leaving)
+			_leaving.append(leaving)
+		_leaving[index].set_variant(exiting_models[index])
 	show_exchange(0, 0, 0.0, 0.0)
 
 
 func clear_rival_queue() -> void:
 	queue_taken_by_rival = true
-	prepare_service(0, 0)
+	prepare_service(PackedInt32Array(), 0)
+
+
+func boarding_variant(index: int) -> int:
+	return _boarding[index].variant
 
 
 func finish_service(exited: int, boarded: int) -> void:
@@ -60,15 +73,29 @@ func show_exchange(exited: int, boarded: int, exit_progress: float, board_progre
 	for index in _leaving.size():
 		var passenger := _leaving[index]
 		passenger.visible = index < _exit_total and (index < exited or (index == exited and exit_progress > 0.0))
-		var exit_destination := Vector3(1.18 + (index % 2) * 0.57, 0.68, -1.48 - index * 0.65)
-		passenger.position = _board_path(exit_destination, 1.0 - exit_progress) if index == exited else exit_destination
+		if not passenger.visible:
+			continue
+		var exit_destination := Vector3(1.18 + (index % 2) * 0.57, SIDEWALK_Y, -1.48 - index * 0.65)
+		_walk(passenger, exit_destination, exit_progress if index == exited else 1.0, true)
 	for index in _boarding.size():
 		var arriving := _boarding[index]
 		arriving.visible = index >= boarded and index < _board_total
-		var place_in_line := Vector3(0.34 + (index % 2) * 0.70, 0.68, 0.62 + index * 0.69)
+		if not arriving.visible:
+			continue
+		var place_in_line := Vector3(0.34 + (index % 2) * 0.70, SIDEWALK_Y, 0.62 + index * 0.69)
 		if _board_from_front:
-			place_in_line = Vector3(0.68 + (index % 2) * 0.34, 0.68, -0.92 - index * 1.07)
-		arriving.position = _board_path(place_in_line, board_progress) if index == boarded else place_in_line
+			place_in_line = Vector3(0.68 + (index % 2) * 0.34, SIDEWALK_Y, -0.92 - index * 1.07)
+		_walk(arriving, place_in_line, board_progress if index == boarded else 0.0, false)
+
+
+func _walk(person: Passenger, sidewalk: Vector3, progress: float, leaving: bool) -> void:
+	progress = clampf(progress, 0.0, 1.0)
+	var fraction := 1.0 - progress if leaving else progress
+	var from := _board_path(sidewalk, maxf(0.0, fraction - 0.035))
+	var to := _board_path(sidewalk, minf(1.0, fraction + 0.035))
+	var direction := from - to if leaving else to - from
+	var motion := smoothstep(0.0, 0.10, progress) * (1.0 - smoothstep(0.86, 1.0, progress))
+	person.pose(_board_path(sidewalk, fraction), direction, 2.45 * progress + 0.21 * person.variant, motion)
 
 
 func _board_path(from: Vector3, fraction: float) -> Vector3:
@@ -106,15 +133,9 @@ func _street_label(text_value: String, center: Vector3, pixel_scale: float) -> L
 
 
 func _build_passengers() -> void:
-	var colors: Array[StandardMaterial3D] = [
-		Blocks.material(Color("ce785f")),
-		Blocks.material(Color("e0af58")),
-		Blocks.material(Color("78a798")),
-		Blocks.material(Color("9b91ab")),
-		Blocks.material(Color("7d9bb4")),
-	]
-	var size := Vector3(0.51, 1.16, 0.51)
 	for index in QUEUE_SIZE:
-		_boarding.append(Blocks.box(self, "BoardingPassenger", size, Vector3.ZERO, colors[index]))
-	for index in Cab.CAPACITY:
-		_leaving.append(Blocks.box(self, "LeavingPassenger", size, Vector3.ZERO, colors[(index + 2) % QUEUE_SIZE]))
+		var waiting := Passenger.new()
+		waiting.name = "BoardingPassenger%d" % index
+		add_child(waiting)
+		waiting.set_variant(index)
+		_boarding.append(waiting)

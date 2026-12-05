@@ -1,25 +1,38 @@
 extends Node3D
 
 const Blocks = preload("res://game/blocks.gd")
+const ModelParts = preload("res://game/model_parts.gd")
 const CourseEvents = preload("res://game/course_events.gd")
+const ASPHALT_TEXTURE = preload("res://textures/asphalt.png")
+const STREET_LAMP = preload("res://new_models/models1/fonar.fbx")
+const GUARDRAIL = preload("res://new_models/models1/otboinik.fbx")
+const STREET_FONT = preload("res://fonts/vcrosdmonorus_vhsicons.ttf")
 
 const LANE_COUNT := 4
 const LANE_WIDTH := 3.35
 const RIGHT_LANE := LANE_COUNT - 1
-const PARKING_X := 7.30
-const CURB_X := 8.56
+const BUS_LANE := LANE_COUNT
+const PARKING_X := 2.5 * LANE_WIDTH
+const CURB_X := 10.26
+const ROAD_EDGE := 7.30
+const BAY_EDGE := 10.10
+const BAY_BEFORE := 110.0
+const BAY_AFTER := 48.0
+const BAY_TAPER := 15.0
 const SIGHT_LIMIT := 74.0
 const BUILD_AHEAD := 96.0
 const SECTION_LENGTH := 24.0
 const TURN_LENGTH := 42.0
 const TURN_RADIUS := TURN_LENGTH / (PI * 0.5)
-const STOP_STRAIGHT_BEFORE := 56.0
-const STOP_STRAIGHT_AFTER := 22.0
+const STOP_STRAIGHT_BEFORE := BAY_BEFORE
+const STOP_STRAIGHT_AFTER := BAY_AFTER
 const JUNCTION_STRAIGHT_BEFORE := 46.0
 const JUNCTION_STRAIGHT_AFTER := 24.0
 const SWEEP_LENGTH := 108.0
 const SWEEP_GAP := 12.0
 const SWEEP_RADIUS := 55.0
+const RAILS_PER_SECTION := 10
+const LAMP_WIRE_HEIGHT := 5.15
 
 class Bend:
 	var start: float
@@ -31,17 +44,23 @@ class Bend:
 
 var _events: CourseEvents
 var _stops := PackedFloat32Array()
+var _bus_bays := PackedFloat32Array()
 var _finish := 0.0
 var _turns: Array[Bend] = []
 var _sweep_direction := 1.0
 var _sections: Dictionary[int, Node3D] = {}
+var _rail_mesh: Mesh
+var _rail_material: Material
+var _rail_transform: Transform3D
+var _rail_length: float
 
-var _asphalt := Blocks.material(Color("41434a"))
+var _asphalt := Blocks.material(Color.WHITE)
 var _ground := Blocks.material(Color("606361"))
 var _sidewalk := Blocks.material(Color("898373"))
 var _paint := Blocks.material(Color("c8c0a3"))
-var _pole := Blocks.material(Color("404744"))
 var _lamp := Blocks.material(Color("aca77f"))
+var _wire := Blocks.material(Color("242723"))
+var _bus_paint := Blocks.material(Color("f0c65e"))
 var _facades: Array[StandardMaterial3D] = [
 	Blocks.material(Color("825e51")),
 	Blocks.material(Color("8e7862")),
@@ -57,16 +76,61 @@ static func lane_center(lane: int) -> float:
 
 func _ready() -> void:
 	Blocks.box(self, "Ground", Vector3(20000, 0.2, 20000), Vector3(0, -0.22, 0), _ground)
+	_asphalt.albedo_texture = ModelParts.posterized_albedo(ASPHALT_TEXTURE)
+	_asphalt.uv1_triplanar = true
+	_asphalt.uv1_world_triplanar = true
+	_asphalt.uv1_scale = Vector3.ONE / 8.0
+	_asphalt.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST_WITH_MIPMAPS
 	_asphalt.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_sidewalk.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_paint.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_bus_paint.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_wire.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_lamp.emission_enabled = true
+	_lamp.emission = Color("aca77f")
+	_lamp.emission_energy_multiplier = 0.4
+
+	var rail := GUARDRAIL.instantiate() as Node3D
+	add_child(rail)
+	var part := rail.get_node("Cylinder_016") as MeshInstance3D
+	var bounds := ModelParts.model_bounds(rail)
+	_rail_mesh = part.mesh
+	_rail_material = ModelParts.paint(part, 0, Color("7b8282"))
+	_rail_length = bounds.size.x
+	_rail_transform = part.transform
+	_rail_transform.origin.x -= bounds.get_center().x
+	_rail_transform.origin.z -= bounds.get_center().z
+	rail.free()
 
 
-func configure(events: CourseEvents, stops: PackedFloat32Array, finish: float) -> void:
+func configure(events: CourseEvents, stops: PackedFloat32Array, finish: float, tutorial_stop: float = -INF) -> void:
 	_events = events
 	_stops = stops
+	_bus_bays = stops.duplicate()
+	if is_finite(tutorial_stop):
+		_bus_bays.insert(0, tutorial_stop)
 	_finish = finish
 	_rebuild_bends()
+
+
+func bus_bay_end(progress: float) -> float:
+	for stop in _bus_bays:
+		if progress >= stop - BAY_BEFORE + BAY_TAPER and progress <= stop + BAY_AFTER - BAY_TAPER:
+			return stop + BAY_AFTER - BAY_TAPER
+	return -INF
+
+
+func has_bus_lane(progress: float) -> bool:
+	return is_finite(bus_bay_end(progress))
+
+
+func _right_edge(progress: float) -> float:
+	for stop in _bus_bays:
+		if progress >= stop - BAY_BEFORE and progress <= stop + BAY_AFTER:
+			var entering := smoothstep(stop - BAY_BEFORE, stop - BAY_BEFORE + BAY_TAPER, progress)
+			var leaving := 1.0 - smoothstep(stop + BAY_AFTER - BAY_TAPER, stop + BAY_AFTER, progress)
+			return lerpf(ROAD_EDGE, BAY_EDGE, entering * leaving)
+	return ROAD_EDGE
 
 
 func refresh_from(encounter: CourseEvents.Encounter, progress: float) -> void:
@@ -172,24 +236,47 @@ func _build_section(index: int) -> Node3D:
 	var section := Node3D.new()
 	section.name = "Street_%d" % index
 	add_child(section)
-	_ribbon(section, chunk_start, chunk_end, -7.3, 8.4, 0.0, _asphalt)
-	_ribbon(section, chunk_start, chunk_end, 8.4, 12.9, 0.10, _sidewalk)
+	_ribbon(section, chunk_start, chunk_end, -7.3, ROAD_EDGE, 0.0, _asphalt, 0.0, 1.0)
+	_ribbon(section, chunk_start, chunk_end, ROAD_EDGE, ROAD_EDGE + 4.5, 0.10, _sidewalk, 1.0, 1.0)
 	_markings(section, chunk_start)
+	_build_guardrails(section, chunk_start)
 
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 5502 + index * 137
+	var sides: Array[PackedVector3Array] = [PackedVector3Array(), PackedVector3Array()]
 	for block in range(2):
 		var distance := chunk_start + 6.0 + block * 12.0
 		for side: int in [-1, 1]:
 			if absf(lane_distance_scale(distance, side) - 1.0) < 0.025 and (side == 1 or not _near_branch(distance, 13.0)):
-				var height := rng.randf_range(4.5, 14.0)
+				var height := rng.randf_range(8.6, 14.0)
 				var size := Vector3(rng.randf_range(6.5, 10.0), height, rng.randf_range(7.5, 10.6))
-				_prop(section, "Block", distance, side * rng.randf_range(18.5, 22.0), height * 0.5 - 0.12, size, _facades[rng.randi_range(0, _facades.size() - 1)])
+				var x := side * rng.randf_range(18.5, 22.0)
+				_prop(section, "Block", distance, x, height * 0.5 - 0.12, size, _facades[rng.randi_range(0, _facades.size() - 1)])
+				var wall := Vector3(x - side * (size.x * 0.5 - 0.05), rng.randf_range(7.9, height - 0.20), rng.randf_range(-2.2, 2.2))
+				sides[0 if side < 0 else 1].append(sample(distance) * wall)
+	if not sides[0].is_empty() and not sides[1].is_empty() and rng.randf() < 0.62:
+		_hanging_wire(section, "BuildingWire", sides[0][rng.randi_range(0, sides[0].size() - 1)],
+			sides[1][rng.randi_range(0, sides[1].size() - 1)], rng.randf_range(0.55, 1.30), 0.075)
 	var lamp_distance := chunk_start + 17.0
 	if not _near_branch(lamp_distance, 8.0):
 		for side: int in [-1, 1]:
-			_prop(section, "LampPost", lamp_distance, 9.02 * side, 2.60, Vector3(0.13, 5.2, 0.13), _pole)
-			_prop(section, "LampHead", lamp_distance, 8.77 * side, 5.18, Vector3(0.74, 0.13, 0.28), _lamp)
+			var x := _lamp_x(lamp_distance, side)
+			var lamp := STREET_LAMP.instantiate() as Node3D
+			lamp.name = "LeftStreetLamp" if side < 0 else "RightStreetLamp"
+			lamp.transform = sample(lamp_distance, x).translated_local(Vector3.UP * 0.10)
+			lamp.rotate_object_local(Vector3.UP, -side * PI * 0.5)
+			section.add_child(lamp)
+			ModelParts.paint(lamp.get_node("Cube_015") as MeshInstance3D, 0, Color("404744"))
+			(lamp.get_node("Cube_017") as MeshInstance3D).material_override = _lamp
+			var next := lamp_distance + SECTION_LENGTH
+			if not _near_branch(next, 8.0) and not _near_branch((lamp_distance + next) * 0.5, 15.0):
+				var from := sample(lamp_distance, x).origin + Vector3.UP * LAMP_WIRE_HEIGHT
+				var to := sample(next, _lamp_x(next, side)).origin + Vector3.UP * LAMP_WIRE_HEIGHT
+				_hanging_wire(section, "LampWire", from, to, rng.randf_range(0.38, 0.68), 0.048)
+	for stop in _bus_bays:
+		for distance in [stop - 78.0, stop - 25.0, stop + 16.0]:
+			if distance >= chunk_start and distance < chunk_end:
+				_bus_stencil(section, distance)
 	for encounter in _events.encounters:
 		if encounter.kind == CourseEvents.Kind.DRIFT and encounter.distance >= chunk_start and encounter.distance < chunk_end:
 			_build_branch(section, encounter.distance)
@@ -202,11 +289,101 @@ func _markings(section: Node3D, chunk_start: float) -> void:
 		if not _near_branch(start + 1.0, 5.1):
 			_ribbon(section, start, start + 2.0, -12.0, -7.30, 0.10, _sidewalk)
 			_ribbon(section, start, start + 2.0, -6.86, -6.76, 0.012, _paint)
-	_ribbon(section, chunk_start, chunk_start + SECTION_LENGTH, 6.76, 6.86, 0.012, _paint)
+	for offset in range(0, 24, 4):
+		var start := chunk_start + offset
+		if has_bus_lane(start + 2.0):
+			_ribbon(section, start, start + 2.5, 6.67, 6.79, 0.012, _bus_paint)
+			_ribbon(section, start, start + 4.0, ROAD_EDGE - 0.37, ROAD_EDGE - 0.24, 0.013, _paint, 1.0, 1.0)
+		else:
+			_ribbon(section, start, start + 4.0, 6.76, 6.86, 0.012, _paint)
 	for offset in [2.0, 14.0]:
 		for separator in range(1, LANE_COUNT):
 			var x := (separator - LANE_COUNT * 0.5) * LANE_WIDTH
 			_ribbon(section, chunk_start + offset, chunk_start + offset + 4.7, x - 0.065, x + 0.065, 0.012, _paint)
+
+
+func _lamp_x(distance: float, side: int) -> float:
+	return _right_edge(distance) + 0.82 if side > 0 else -9.02
+
+
+func _build_guardrails(section: Node3D, chunk_start: float) -> void:
+	var spacing := SECTION_LENGTH / RAILS_PER_SECTION
+	var spans: Array[Transform3D] = []
+	for index in RAILS_PER_SECTION:
+		var start := chunk_start + index * spacing
+		var end := start + spacing
+		if _overlaps_bus_bay(start, end):
+			continue
+		var edge := ROAD_EDGE + 0.18
+		spans.append(_rail_span(sample(start, edge).origin, sample(end, edge).origin))
+		if not _near_branch((start + end) * 0.5, 4.8 + spacing * 0.5):
+			spans.append(_rail_span(sample(end, -edge).origin, sample(start, -edge).origin))
+	_add_guardrails(section, "Guardrails", spans)
+
+
+func _overlaps_bus_bay(start: float, end: float) -> bool:
+	for stop in _bus_bays:
+		if start < stop + BAY_AFTER and end > stop - BAY_BEFORE:
+			return true
+	return false
+
+
+func _rail_span(from: Vector3, to: Vector3) -> Transform3D:
+	var offset := to - from
+	var along := offset.normalized()
+	var basis := Basis(offset / _rail_length, Vector3.UP, along.cross(Vector3.UP))
+	return Transform3D(basis, from.lerp(to, 0.5) + Vector3.UP * 0.10) * _rail_transform
+
+
+func _add_guardrails(section: Node3D, batch_name: String, spans: Array[Transform3D]) -> void:
+	if spans.is_empty():
+		return
+	var batch := MultiMesh.new()
+	batch.transform_format = MultiMesh.TRANSFORM_3D
+	batch.mesh = _rail_mesh
+	batch.instance_count = spans.size()
+	for index in spans.size():
+		batch.set_instance_transform(index, spans[index])
+	var rails := MultiMeshInstance3D.new()
+	rails.name = batch_name
+	rails.multimesh = batch
+	rails.material_override = _rail_material
+	rails.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	section.add_child(rails)
+
+
+func _bus_stencil(section: Node3D, distance: float) -> void:
+	var stencil := Label3D.new()
+	stencil.font = STREET_FONT
+	stencil.text = "А"
+	stencil.font_size = 82
+	stencil.pixel_size = 0.035
+	stencil.outline_size = 0
+	stencil.modulate = Color("e4b84e")
+	section.add_child(stencil)
+	stencil.transform = sample(distance, PARKING_X).translated_local(Vector3.UP * 0.022)
+	stencil.rotate_object_local(Vector3.RIGHT, -PI * 0.5)
+
+
+func _hanging_wire(section: Node3D, cable_name: String, from: Vector3, to: Vector3, sag: float, width: float) -> void:
+	var mesh := SurfaceTool.new()
+	mesh.begin(Mesh.PRIMITIVE_TRIANGLES)
+	mesh.set_material(_wire)
+	var down := Vector3.DOWN * width
+	var previous := from
+	var normal := (to - from).cross(Vector3.UP).normalized()
+	for index in range(1, 13):
+		var t := index / 12.0
+		var current := from.lerp(to, t) + Vector3.DOWN * (4.0 * sag * t * (1.0 - t))
+		for point in [previous, current, previous + down, previous + down, current, current + down]:
+			mesh.set_normal(normal)
+			mesh.add_vertex(point)
+		previous = current
+	var cable := MeshInstance3D.new()
+	cable.name = cable_name
+	cable.mesh = mesh.commit()
+	cable.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	section.add_child(cable)
 
 
 func _near_branch(distance: float, radius: float) -> bool:
@@ -222,6 +399,14 @@ func _build_branch(section: Node3D, distance: float) -> void:
 	_prop(section, "SideWalk", distance + 5.83, -48.2, 0.02, Vector3(74, 0.16, 2.05), _sidewalk)
 	for x in [-79.0, -69.0, -59.0, -49.0, -39.0, -29.0, -19.0]:
 		_prop(section, "SideMark", distance, x, 0.017, Vector3(3.8, 0.014, 0.11), _paint)
+	var frame := sample(distance)
+	var spans: Array[Transform3D] = []
+	for index in 32:
+		var from := -10.0 - index * 2.4
+		var to := from - 2.4
+		spans.append(_rail_span(frame * Vector3(from, 0, 4.98), frame * Vector3(to, 0, 4.98)))
+		spans.append(_rail_span(frame * Vector3(to, 0, -4.98), frame * Vector3(from, 0, -4.98)))
+	_add_guardrails(section, "SideStreetGuardrails", spans)
 
 
 func _prop(section: Node3D, part_name: String, distance: float, lateral: float, height: float, size: Vector3, surface: Material) -> void:
@@ -229,18 +414,22 @@ func _prop(section: Node3D, part_name: String, distance: float, lateral: float, 
 	box.transform = sample(distance, lateral).translated_local(Vector3(0, height, 0))
 
 
-func _ribbon(section: Node3D, start: float, end: float, left: float, right: float, height: float, surface: Material) -> void:
+func _ribbon(section: Node3D, start: float, end: float, left: float, right: float, height: float, surface: Material, track_left: float = 0.0, track_right: float = 0.0) -> void:
 	var mesh := SurfaceTool.new()
 	mesh.begin(Mesh.PRIMITIVE_TRIANGLES)
 	mesh.set_material(surface)
 	var count := ceili((end - start) / 2.0)
 	for step in count:
-		var from := sample(lerpf(start, end, float(step) / count))
-		var to := sample(lerpf(start, end, float(step + 1) / count))
-		var a := from * Vector3(left, height, 0)
-		var b := from * Vector3(right, height, 0)
-		var c := to * Vector3(left, height, 0)
-		var d := to * Vector3(right, height, 0)
+		var from_distance := lerpf(start, end, float(step) / count)
+		var to_distance := lerpf(start, end, float(step + 1) / count)
+		var from := sample(from_distance)
+		var to := sample(to_distance)
+		var from_extra := _right_edge(from_distance) - ROAD_EDGE
+		var to_extra := _right_edge(to_distance) - ROAD_EDGE
+		var a := from * Vector3(left + from_extra * track_left, height, 0)
+		var b := from * Vector3(right + from_extra * track_right, height, 0)
+		var c := to * Vector3(left + to_extra * track_left, height, 0)
+		var d := to * Vector3(right + to_extra * track_right, height, 0)
 		for point in [a, c, b, b, c, d]:
 			mesh.set_normal(Vector3.UP)
 			mesh.add_vertex(point)

@@ -1,15 +1,17 @@
 extends Node3D
 
-const Blocks = preload("res://game/blocks.gd")
 const Road = preload("res://game/road.gd")
+const Passenger = preload("res://game/passenger.gd")
+const VisualEffects = preload("res://game/visual_effects.gd")
 const ModelParts = preload("res://game/model_parts.gd")
 const CabDisplay = preload("res://game/cab_display.gd")
+const CabMirrors = preload("res://game/cab_mirrors.gd")
 const VehicleLights = preload("res://game/vehicle_lights.gd")
 const BUS = preload("res://new_models/gg_marchirutka (2).fbx")
 const DOOR = preload("res://new_models/gg_marchirutka_dver (2).fbx")
-const MIRRORS = preload("res://new_models/gg_marchirutka_zerkala (2).fbx")
 const MAP = preload("res://new_models/gg_marchirutka_karta (2).fbx")
 const SPEEDOMETER = preload("res://new_models/gg_marchirutka_speed (2).fbx")
+const MIRRORS = preload("res://new_models/gg_marchirutka_zerkala (2).fbx")
 const DRIVER = preload("res://new_models/derjica_za_rul (2).fbx")
 const DRIVER_HONKING = preload("res://new_models/derjica_za_rul_biiib (2).fbx")
 
@@ -22,9 +24,9 @@ const MERGE_BUFFER := 1.5
 const DOOR_HINGE := Vector3(0.96, 1.36, -1.68)
 const DOOR_STEP := Vector3(1.02, 1.02, -1.35)
 const DOOR_INSIDE := Vector3(0.56, 1.18, -1.35)
+const STEERING_HINT := Vector3(-0.56, 1.45, -2.02)
 
 @export_range(0.0, 2.0) var engine_vibration := 1.0
-@export_range(0.0, 2.0) var camera_shake := 1.0
 
 const MOUSE_SENSITIVITY := 0.0025
 const LOOK_YAW_LIMIT := deg_to_rad(110.0)
@@ -36,8 +38,9 @@ const CAPACITY := SEAT_ROWS * SEATS_PER_ROW
 
 var _head := Node3D.new()
 var _body := Node3D.new()
+var _sway := Node3D.new()
 var _camera := Camera3D.new()
-var _occupants: Array[MeshInstance3D] = []
+var _occupants: Array[Passenger] = []
 var _driver: Node3D
 var _driver_honking: Node3D
 var _route_display: CabDisplay
@@ -51,6 +54,12 @@ var _door_open := false
 var _motion_time := 0.0
 var _engine_pitch := 0.0
 var _shake_strength := 0.0
+var _camera_effects := VisualEffects.new()
+var _camera_preview := -1.0
+var _shake_time := 0.0
+var _sway_time := 0.0
+var _impact_time := 0.0
+var _impact_strength := 0.0
 var _horn_held := false
 var _horn_reply_remaining := 0.0
 var headlights := VehicleLights.new()
@@ -67,7 +76,9 @@ func _ready() -> void:
 	_camera.near = 0.035
 	_camera.far = 310.0
 	_camera.rotation.x = DEFAULT_LOOK_PITCH
-	_head.add_child(_camera)
+	_sway.name = "CameraSway"
+	_head.add_child(_sway)
+	_sway.add_child(_camera)
 	_camera.make_current()
 	_build_interior()
 
@@ -89,6 +100,25 @@ func focus_on_display(speedometer: bool, delta: float) -> void:
 	var target := face.to_global(face.get_aabb().get_center())
 	var direction := _body.to_local(target) - _head.position
 	guide_view(atan2(-direction.x, -direction.z), atan2(direction.y, Vector2(direction.x, direction.z).length()), delta)
+
+
+func display_hint_anchor(speedometer: bool) -> Vector3:
+	var face := _speedometer.surface if speedometer else _route_display.surface
+	return face.to_global(face.get_aabb().get_center()) + Vector3.UP * 0.11
+
+
+func steering_hint_anchor() -> Vector3:
+	return _body.to_global(STEERING_HINT * MODEL_SCALE)
+
+
+func impact(strength: float) -> void:
+	_impact_time = 0.0
+	_impact_strength = maxf(_impact_strength, clampf(strength, 0.0, 1.0))
+
+
+func apply_camera_effects(effects: VisualEffects, preview_speed: float) -> void:
+	_camera_effects = effects
+	_camera_preview = preview_speed
 
 
 func next_lateral(lane: int, parked: bool, delta: float) -> float:
@@ -124,9 +154,23 @@ func set_service_door(active: bool) -> void:
 	_door_open = active
 
 
-func set_passengers(count: int) -> void:
-	for index in _occupants.size():
-		_occupants[index].visible = index < count
+func board_passenger(seat_index: int, variant: int) -> void:
+	var occupant := _occupants[seat_index]
+	occupant.set_variant(variant)
+	occupant.show()
+
+
+func disembark_passenger() -> void:
+	var occupant: Passenger = _occupants.pop_front()
+	occupant.hide()
+	_occupants.append(occupant)
+
+
+func passenger_variants(count: int) -> PackedInt32Array:
+	var variants := PackedInt32Array()
+	for index in count:
+		variants.append(_occupants[index].variant)
+	return variants
 
 
 func set_horn_pose(active: bool) -> void:
@@ -145,12 +189,24 @@ func play_horn_reply(duration: float) -> void:
 
 func _process(delta: float) -> void:
 	_motion_time += delta
-	_body.position.y = sin(_motion_time * 39.0) * 0.0035 * engine_vibration
-	_body.rotation.x = _engine_pitch + sin(_motion_time * 35.0) * 0.0015 * engine_vibration
-	_body.rotation.z = cos(_motion_time * 31.0) * 0.0018 * engine_vibration
-	_camera.h_offset = sin(_motion_time * 25.0) * 0.008 * _shake_strength
-	_camera.v_offset = (sin(_motion_time * 34.0) + 0.3 * cos(_motion_time * 47.0)) * 0.010 * _shake_strength
-	_camera.rotation.z = sin(_motion_time * 22.0) * 0.003 * _shake_strength
+	var vibration := lerpf(0.28, 1.0, _shake_strength) * engine_vibration
+	_body.position.y = sin(_motion_time * 39.0) * 0.0035 * vibration
+	_body.rotation.x = _engine_pitch + sin(_motion_time * 35.0) * 0.0015 * vibration
+	_body.rotation.z = cos(_motion_time * 31.0) * 0.0018 * vibration
+	var speed_motion := _camera_preview if _camera_preview >= 0.0 else _shake_strength
+	_sway_time += delta * _camera_effects.sway_frequency
+	_shake_time += delta * _camera_effects.shake_frequency
+	var sway_amount := lerpf(_camera_effects.idle_sway, 1.0, speed_motion) * _camera_effects.camera_sway
+	_sway.position.x = sin(_sway_time * 1.85) * 0.012 * sway_amount
+	_sway.position.y = cos(_sway_time * 2.45) * 0.008 * sway_amount
+	_sway.rotation.z = sin(_sway_time * 1.85 + 0.7) * 0.007 * sway_amount
+	var shake := speed_motion * _camera_effects.camera_shake
+	_impact_time += delta
+	_impact_strength = move_toward(_impact_strength, 0.0, delta * 2.8)
+	var kick := cos(_impact_time * 36.0) * _impact_strength * _camera_effects.impact_shake
+	_camera.h_offset = sin(_shake_time * 25.0) * 0.008 * shake + kick * 0.027
+	_camera.v_offset = (sin(_shake_time * 34.0) + 0.3 * cos(_shake_time * 47.0)) * 0.010 * shake + kick * 0.032
+	_camera.rotation.z = sin(_shake_time * 22.0) * 0.003 * shake + kick * 0.019
 	_door.rotation.y = move_toward(_door.rotation.y, 1.58 if _door_open else 0.0, delta * 8.0)
 	if _horn_reply_remaining > 0.0:
 		_horn_reply_remaining = maxf(0.0, _horn_reply_remaining - delta)
@@ -174,7 +230,7 @@ func power_display(speedometer: bool) -> void:
 
 
 func update_displays(speed: float, progress: float, stop_index: int, status: String) -> void:
-	_shake_strength = smoothstep(0.0, 24.0, speed) * camera_shake
+	_shake_strength = smoothstep(0.0, 24.0, speed)
 	_speedometer.update_speed(speed)
 	_route_display.update_position(progress, stop_index, status)
 
@@ -203,9 +259,6 @@ func _build_interior() -> void:
 	door_model.rotation.y = ModelParts.FORWARD_ROTATION
 	door_model.scale = Vector3.ONE * MODEL_SCALE
 	_cabin_mesh(door_model)
-	var mirrors := ModelParts.paint(_cabin_mesh(_mount(assembly, MIRRORS)), 0, Color("adbfc3"))
-	mirrors.metallic = 0.65
-	mirrors.roughness = 0.3
 	_driver = _mount(assembly, DRIVER)
 	_driver_honking = _mount(assembly, DRIVER_HONKING)
 	for driver in [_driver, _driver_honking]:
@@ -216,6 +269,10 @@ func _build_interior() -> void:
 	_speedometer = CabDisplay.new()
 	_speedometer.bind(_mount(assembly, SPEEDOMETER), true)
 	_build_passengers()
+	var mirrors := CabMirrors.new()
+	mirrors.name = "RearviewCameras"
+	add_child(mirrors)
+	mirrors.bind(_body, _mount(assembly, MIRRORS))
 
 
 func _mount(parent: Node3D, source: PackedScene) -> Node3D:
@@ -231,19 +288,15 @@ func _cabin_mesh(part: Node3D) -> MeshInstance3D:
 
 
 func _build_passengers() -> void:
-	var passenger_colors: Array[StandardMaterial3D] = [
-		Blocks.material(Color("e9b46b")),
-		Blocks.material(Color("7fb1ab")),
-		Blocks.material(Color("c88072")),
-		Blocks.material(Color("aaa9c8")),
-		Blocks.material(Color("a6ae72")),
-	]
 	var seat_x: Array[float] = [-0.82, -0.48, 0.48, 0.82]
 	for row in SEAT_ROWS:
 		for column in SEATS_PER_ROW:
-			var color := passenger_colors[_occupants.size() % passenger_colors.size()]
-			var center := Vector3(seat_x[column], 1.37, -0.72 + row * 0.61)
-			var occupant := Blocks.box(_body, "Passenger", Vector3(0.31, 0.66, 0.32), center, color)
-			occupant.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			var occupant := Passenger.new()
+			occupant.name = "Seat%d" % _occupants.size()
+			occupant.position = Vector3(seat_x[column], 0.86, -0.72 + row * 0.61)
+			occupant.height = 1.10
+			occupant.max_width = 0.32
+			occupant.render_layers = CabMirrors.CAB_LAYER
+			_body.add_child(occupant)
 			occupant.hide()
 			_occupants.append(occupant)

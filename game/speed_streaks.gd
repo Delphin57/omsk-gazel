@@ -1,7 +1,7 @@
 extends Control
 
 const PARTICLE_COUNT := 42
-const STREAK_COLOR := Color("eaf4f5")
+const VisualEffects = preload("res://game/visual_effects.gd")
 
 class Streak:
 	var ray: Vector2
@@ -15,6 +15,8 @@ class Streak:
 var _particles: Array[Streak] = []
 var _intensity := 0.0
 var _center := Vector2(0.5, 0.46)
+var _line_count := PARTICLE_COUNT
+var _line_color := Color.WHITE
 
 
 func _ready() -> void:
@@ -34,21 +36,24 @@ func _ready() -> void:
 	hide()
 
 
-func advance(delta: float, intensity: float, center: Vector2) -> void:
+func advance(delta: float, intensity: float, center: Vector2, effects: VisualEffects) -> void:
 	visible = intensity > 0.01
 	if not visible:
 		return
 	_intensity = intensity
 	_center = center
+	_line_count = clampi(effects.line_count, 1, PARTICLE_COUNT)
+	_line_color = effects.line_color
 	for line in _particles:
-		line.phase = fposmod(line.phase + delta * line.rate * lerpf(0.55, 1.9, intensity), 1.0)
+		line.phase = fposmod(line.phase + delta * line.rate * effects.line_speed * lerpf(0.55, 1.9, intensity), 1.0)
 	queue_redraw()
 
 
 func _draw() -> void:
 	var half_screen := size * 0.5
 	var origin := size * _center
-	for line in _particles:
+	for index in _line_count:
+		var line := _particles[floori(float(index) * PARTICLE_COUNT / _line_count)]
 		var travel := pow(line.phase, 1.8)
 		var distance := lerpf(0.39, 1.5, travel)
 		var tail_distance := maxf(0.36, distance - line.length * lerpf(0.55, 1.25, _intensity) * (0.35 + travel))
@@ -57,6 +62,6 @@ func _draw() -> void:
 		var head := origin + ray * distance
 		var tail := origin + ray * tail_distance
 		var opacity := smoothstep(0.02, 0.30, line.phase) * (1.0 - smoothstep(0.82, 1.0, line.phase))
-		var tint := STREAK_COLOR
-		tint.a = opacity * line.opacity * _intensity * 0.83
+		var tint := _line_color
+		tint.a *= opacity * line.opacity * _intensity * 0.83
 		draw_colored_polygon(PackedVector2Array([tail, head - across, head + across]), tint)

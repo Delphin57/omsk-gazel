@@ -11,22 +11,34 @@ const CAR_MODEL = preload("res://new_models/carr4 (2).fbx")
 
 enum Mode { OFF, APPROACH, BLOCKING, CLEARING }
 
-const BLOCK_SPEED := 16.8
-const CLEAR_SPEED := 70.0 / 3.6
+const SPEED_DIFFERENCE := 10.0 / 3.6
+const CLEAR_SPEED := 34.0
+const FOLLOW_DELAY := 0.48
+const ENGAGE_GAP := 31.0
+const MIN_ENGAGEMENT := 2.4
 const REACTION_SECONDS := 0.75
-const NEAR_STOP := 53.0
-const TRACK_RATE := 22.0
+const FOLLOW_BUFFER := 2.0
+const FOLLOW_COMFORT := 1.8
+const MIN_DISTANCE_SCALE := 1.0 - Road.ROAD_EDGE / Road.TURN_RADIUS
+const CLEAR_MERGE_SECONDS := 1.0
+const RIVAL_MERGE_GAP := 13.0
 
 var mode := Mode.OFF
 var progress := 0.0
 var lateral := 0.0
 var speed := 0.0
+var player_free_speed := 0.0
 var half_length := 0.0
 var reaction_count := 0
 var _end := 0.0
-var _trigger := 0.0
+var _engagement_time := 0.0
 var _exit_lane := 0
+var _exit_from := 0.0
+var _exit_time := 0.0
 var _reaction_left := 0.0
+var _deferred_motion: Array[Vector2] = []
+var _follow_speed := 0.0
+var _follow_lateral := 0.0
 var _brake_lights: StandardMaterial3D
 var _wheels := WheelRig.new()
 
@@ -55,17 +67,19 @@ func _ready() -> void:
 	hide()
 
 
-func stage(road: Road, traffic: Traffic, trigger: float, end: float, player_progress: float, lane: int) -> void:
-	_trigger = trigger
+func stage(road: Road, traffic: Traffic, end: float, player_progress: float, player_lateral: float, player_speed: float) -> void:
 	_end = end
-	progress = maxf(trigger + 12.0, player_progress + Road.SIGHT_LIMIT + 8.0)
-	lateral = Road.lane_center(lane)
-	while not traffic.can_merge(progress, lateral):
-		progress += Traffic.SPAWN_SPACING
+	progress = player_progress + Road.SIGHT_LIMIT + 8.0
+	lateral = _road_lateral(player_lateral)
 	speed = 5.0
+	player_free_speed = player_speed
 	mode = Mode.APPROACH
 	reaction_count = 0
 	_reaction_left = 0.0
+	_engagement_time = 0.0
+	_deferred_motion.clear()
+	_follow_lateral = lateral
+	_follow_speed = player_speed
 	_place(road, traffic)
 	show()
 
@@ -73,38 +87,47 @@ func stage(road: Road, traffic: Traffic, trigger: float, end: float, player_prog
 func advance(delta: float, game, queue_taken: bool) -> void:
 	if mode == Mode.OFF:
 		return
+	_deferred_motion.append(Vector2(_road_lateral(game.cab._lane_offset), player_free_speed))
+	if _deferred_motion.size() > maxi(1, roundi(FOLLOW_DELAY / delta)):
+		var delayed: Vector2 = _deferred_motion.pop_front()
+		_follow_lateral = delayed.x
+		_follow_speed = delayed.y
 	var gap: float = progress - game.progress
-	if mode == Mode.APPROACH and (game.progress >= _trigger or gap <= 40.0):
+	if mode == Mode.APPROACH and gap <= ENGAGE_GAP:
 		mode = Mode.BLOCKING
-	if mode == Mode.BLOCKING and queue_taken and _end - game.progress <= NEAR_STOP:
-		mode = Mode.CLEARING
-		_exit_lane = game.lane - 1 if game.lane == Road.RIGHT_LANE else game.lane + 1
+	if mode == Mode.BLOCKING:
+		_engagement_time += delta
+		if _engagement_time >= MIN_ENGAGEMENT and (queue_taken or game.progress >= _end - 15.0):
+			mode = Mode.CLEARING
+			var lane: int = mini(game.lane, Road.RIGHT_LANE)
+			_exit_lane = lane - 1 if lane > 0 else 1
+			_exit_from = lateral
+			_exit_time = 0.0
 	_reaction_left = maxf(0.0, _reaction_left - delta)
 	_brake_lights.emission_energy_multiplier = lerpf(0.55, 2.45, _reaction_left / REACTION_SECONDS)
-	var lane_goal: int = _exit_lane if mode == Mode.CLEARING else game.lane
-	var lean := -1.0 if reaction_count % 2 == 0 else 1.0
-	var wiggle := lean * sin(_reaction_left * 12.0) * 0.26 * (_reaction_left / REACTION_SECONDS)
-	var target_x := Road.lane_center(lane_goal) + wiggle
-	var next_x := move_toward(lateral, target_x, TRACK_RATE * delta)
+	var next_x := _follow_lateral
 	var requested_speed := 7.0
 	if mode == Mode.BLOCKING:
-		requested_speed = minf(BLOCK_SPEED - _reaction_left * 1.8, maxf(8.0, game.speed + (18.0 - gap) * 0.65))
+		requested_speed = maxf(0.0, _follow_speed - SPEED_DIFFERENCE)
 	elif mode == Mode.CLEARING:
 		requested_speed = CLEAR_SPEED
-	speed = move_toward(speed, requested_speed, 9.0 * delta)
+		_exit_time = minf(CLEAR_MERGE_SECONDS, _exit_time + delta)
+		next_x = lerpf(_exit_from, Road.lane_center(_exit_lane), smoothstep(0.0, CLEAR_MERGE_SECONDS, _exit_time))
 	var limit: float = game.traffic.front_limit(progress, lateral)
-	if mode != Mode.CLEARING:
-		limit = minf(limit, _end - 7.0)
 	var rival = game.rival
 	if rival.progress > progress and absf(rival.lateral - lateral) < Traffic.RIVAL_LATERAL_CLEARANCE:
-		limit = minf(limit, rival.progress - Traffic.CAR_SPACING)
+		var room: float = rival.progress - progress - Traffic.CAR_SPACING
+		requested_speed = minf(requested_speed, rival.current_speed() + maxf(0.0, room) * 0.85)
+		limit = minf(limit, rival.progress - half_length - rival.half_length - 0.4)
+	var acceleration := 6.0 if mode == Mode.CLEARING or requested_speed < speed else 3.4
+	speed = move_toward(speed, requested_speed, acceleration * delta)
 	var step := maxf(0.0, minf(speed * delta, limit - progress))
 	progress += step
 	_wheels.roll(step)
 	speed = step / delta
 	var near_rival: bool = absf(progress - rival.progress) < Traffic.CAR_SPACING and absf(next_x - rival.lateral) < Traffic.RIVAL_LATERAL_CLEARANCE
 	if not near_rival and game.traffic.can_merge(progress, next_x, lateral):
-		lateral = next_x
+		lateral = move_toward(lateral, next_x, 6.5 * delta)
 	if mode == Mode.CLEARING and absf(game.progress - progress) > Road.BUILD_AHEAD:
 		mode = Mode.OFF
 		hide()
@@ -114,7 +137,7 @@ func advance(delta: float, game, queue_taken: bool) -> void:
 
 
 func challenge(player_progress: float) -> bool:
-	if mode != Mode.BLOCKING or progress - player_progress > 49.0:
+	if mode != Mode.BLOCKING or progress < player_progress or progress - player_progress > Cab.FRONT_LENGTH + half_length + 9.0:
 		return false
 	reaction_count += 1
 	_reaction_left = REACTION_SECONDS
@@ -124,9 +147,15 @@ func challenge(player_progress: float) -> bool:
 func player_limit(player_progress: float, player_lateral: float) -> float:
 	if mode == Mode.OFF or progress < player_progress:
 		return INF
-	if mode != Mode.BLOCKING and absf(lateral - player_lateral) >= Traffic.RIVAL_LATERAL_CLEARANCE:
-		return INF
-	return progress - Cab.FRONT_LENGTH - half_length - 0.24
+	if mode == Mode.BLOCKING or absf(lateral - player_lateral) < Traffic.RIVAL_LATERAL_CLEARANCE:
+		# Use the tightest curve to keep the safe gap constant across bend boundaries.
+		var clearance := (Cab.FRONT_LENGTH + half_length + FOLLOW_BUFFER) / MIN_DISTANCE_SCALE
+		return progress - clearance
+	return INF
+
+
+func _road_lateral(at: float) -> float:
+	return clampf(at, Road.lane_center(0), Road.lane_center(Road.RIGHT_LANE))
 
 
 func blocks_player_merge(player_progress: float, from_x: float, to_x: float) -> bool:
@@ -137,7 +166,7 @@ func blocks_player_merge(player_progress: float, from_x: float, to_x: float) -> 
 
 
 func blocks_rival_merge(rival_progress: float, from_x: float, to_x: float) -> bool:
-	return _enters_lane(from_x, to_x) and absf(progress - rival_progress) < Traffic.CAR_SPACING
+	return _enters_lane(from_x, to_x) and absf(progress - rival_progress) < RIVAL_MERGE_GAP
 
 
 func _enters_lane(from_x: float, to_x: float) -> bool:

@@ -1,0 +1,8 @@
+[gd_resource type="Resource" format=3 uid="uid://cucfwp83xl0uf"]
+
+[ext_resource type="Script" uid="uid://drcpoihuopbpt" path="res://game/visual_effects.gd" id="1_effects"]
+
+[resource]
+script = ExtResource("1_effects")
+color_levels = 4
+line_speed = 3.0

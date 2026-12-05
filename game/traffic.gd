@@ -1,11 +1,17 @@
 extends Node3D
 
+signal player_infraction
+
 const Blocks = preload("res://game/blocks.gd")
 const Road = preload("res://game/road.gd")
 const Cab = preload("res://game/cab.gd")
 const ModelParts = preload("res://game/model_parts.gd")
 const VehicleLights = preload("res://game/vehicle_lights.gd")
 const WheelRig = preload("res://game/wheel_rig.gd")
+const AudioEvents = preload("res://game/audio_events.gd")
+const EXPLOSION_SHEET = preload("res://textures/finale_explosion.png")
+const EXPLOSION_TILE := 80
+const EXPLOSION_ANIMATION := &"burst"
 const CAR_MODELS: Array[PackedScene] = [
 	preload("res://new_models/carr1 (2).fbx"), preload("res://new_models/carr2 (2).fbx"),
 	preload("res://new_models/carr3 (2).fbx"), preload("res://new_models/carr4 (2).fbx"),
@@ -14,7 +20,7 @@ const CAR_MODELS: Array[PackedScene] = [
 
 const TRAFFIC_SPEED_MIN := 40.0 / 3.6
 const TRAFFIC_SPEED_MAX := 70.0 / 3.6
-const HORN_SPEED_BONUS := 2.7
+const HORN_SPEED_BONUS := 5.2
 const HORN_DURATION := 3.0
 const CAR_SPACING := 8.0
 const RIVAL_LATERAL_CLEARANCE := 2.2
@@ -26,12 +32,15 @@ const CARS_PER_LANE := 7
 const OPENING_FINAL_GAPS := [47.0, -12.0, 54.0]
 const CAR_MERGE_SECONDS := 1.35
 const FLIGHT_SECONDS := 1.15
+enum SideContact { CLEAR, BLOCKED, PUSH }
 
 
 class Car:
 	var model: Node3D
 	var body: MeshInstance3D
 	var headlights: VehicleLights
+	var horn: AudioStreamPlayer3D
+	var horn_cooldown: float
 	var wheels := WheelRig.new()
 	var swallowed := false
 	var color: StandardMaterial3D
@@ -48,7 +57,13 @@ class Car:
 	var merge_time := CAR_MERGE_SECONDS
 	var merge_cooldown: float
 	var boost_left := 0.0
+	var horn_yield_pending := false
 	var touching := false
+	var player_penalized := false
+	var shunt_left := 0.0
+	var shunt_speed := 0.0
+	var yield_left := 0.0
+	var yield_speed := 0.0
 	var scatter_side := 0.0
 	var scatter_time := 0.0
 
@@ -62,6 +77,7 @@ class Car:
 var _cars: Array[Car] = []
 var _opening_cars: Array[Car] = []
 var _reference_progress := 0.0
+var _traffic_suppressed := false
 var _rival_progress := INF
 var _rival_lateral := INF
 var _blocker_progress := INF
@@ -72,6 +88,7 @@ var _clear_pass_lane := -1
 var _clear_pass_range := Vector2(INF, -INF)
 var _finale := false
 var _next_scatter_side := -1.0
+var _explosion_frames := SpriteFrames.new()
 var _rng := RandomNumberGenerator.new()
 var _paint: Array[Color] = [
 	Color("d66e54"), Color("d8ab56"), Color("64a3b2"), Color("77a789"), Color("bac9ce"),
@@ -79,6 +96,15 @@ var _paint: Array[Color] = [
 
 
 func _ready() -> void:
+	_explosion_frames.add_animation(EXPLOSION_ANIMATION)
+	_explosion_frames.set_animation_loop(EXPLOSION_ANIMATION, false)
+	_explosion_frames.set_animation_speed(EXPLOSION_ANIMATION, 16.0)
+	for index in 6:
+		var tile := AtlasTexture.new()
+		tile.atlas = EXPLOSION_SHEET
+		tile.region = Rect2(index % 3 * EXPLOSION_TILE, floori(index / 3.0) * EXPLOSION_TILE, EXPLOSION_TILE, EXPLOSION_TILE)
+		tile.filter_clip = true
+		_explosion_frames.add_frame(EXPLOSION_ANIMATION, tile)
 	_rng.seed = 5520
 	for lane in Road.LANE_COUNT:
 		for slot in CARS_PER_LANE:
@@ -94,6 +120,8 @@ func _ready() -> void:
 			var variant := (lane * CARS_PER_LANE + slot) % CAR_MODELS.size()
 			car.model = ModelParts.vehicle_model(self, CAR_MODELS[variant], 0.86)
 			car.model.name = "Car_%d_%d" % [lane, slot]
+			car.horn = AudioEvents.spatial_horn(car.model, 1.02 + variant * 0.045, -2.0)
+			car.horn_cooldown = 1.4 + fposmod(slot * 2.7 + lane * 1.3, 10.0)
 			var bounds := ModelParts.model_bounds(car.model)
 			car.half_length = bounds.size.z * 0.5
 			car.half_width = bounds.size.x * 0.5
@@ -239,38 +267,124 @@ func player_limit(progress: float, lateral: float) -> float:
 	return maxf(progress, limit)
 
 
-func blocks_player_merge(progress: float, from: float, to: float) -> bool:
+func can_sideswipe(lane: int, progress: float, speed: float) -> bool:
+	for car in _cars:
+		if not car.in_flow() or not car.occupies_lane(lane):
+			continue
+		var gap := _reference_progress + car.gap - progress
+		if absf(gap) <= 3.8 and absf(speed - car.current_speed) < 10.0:
+			return true
+	return false
+
+
+func can_cut_in(lane: int, progress: float, speed: float) -> bool:
+	var following_close := false
+	for car in _cars:
+		if not car.in_flow() or not car.occupies_lane(lane):
+			continue
+		var gap := _reference_progress + car.gap - progress
+		if not Cab.has_merge_clearance(gap, gap, car.half_length):
+			return false
+		following_close = following_close or (gap < 0.0 and gap > -13.0 and car.current_speed - speed > 1.8)
+	return following_close
+
+
+func check_player_cut_in(progress: float, from: float, to: float, speed: float) -> void:
+	if is_equal_approx(from, to):
+		return
+	for car in _cars:
+		if not car.in_flow() or car.current_speed - speed <= 1.8:
+			continue
+		var width := Cab.HALF_WIDTH + car.half_width
+		var gap := progress - (_reference_progress + car.gap)
+		if gap > 0.0 and gap < 13.0 and absf(car.lateral - from) >= width and absf(car.lateral - to) < width:
+			_report_player_contact(car)
+
+
+func _report_player_contact(car: Car) -> void:
+	if not car.player_penalized:
+		car.player_penalized = true
+		player_infraction.emit()
+
+
+func push_side(progress: float, from: float, to: float, speed: float) -> SideContact:
+	if is_equal_approx(from, to):
+		return SideContact.CLEAR
+	var direction := signf(to - from)
 	for car in _cars:
 		if not car.in_flow():
 			continue
 		var width := Cab.HALF_WIDTH + car.half_width
-		if absf(car.lateral - from) >= width and absf(car.lateral - to) < width:
-			var gap := _reference_progress + car.gap - progress
-			if not Cab.has_merge_clearance(gap, gap, car.half_length):
-				return true
-	return false
+		if (car.lateral - from) * direction <= 0.0 or absf(car.lateral - to) >= width:
+			continue
+		var gap := _reference_progress + car.gap - progress
+		if Cab.has_merge_clearance(gap, gap, car.half_length):
+			continue
+		var touched := gap <= Cab.FRONT_LENGTH + car.half_length + 0.24 and gap >= -Cab.REAR_LENGTH - car.half_length - 0.24
+		if touched:
+			if not _finale:
+				_report_player_contact(car)
+			var source_lane := clampi(roundi(car.lateral / Road.LANE_WIDTH + 1.5), 0, Road.RIGHT_LANE)
+			var target_lane := source_lane + int(direction)
+			if car.lane == source_lane and target_lane >= 0 and target_lane < Road.LANE_COUNT and _car_lane_is_clear(car, target_lane, progress, from, speed):
+				_begin_merge(car, target_lane)
+			elif car.lane == source_lane:
+				car.yield_left = 1.0
+				car.yield_speed = maxf(-2.2, speed - 9.0)
+			return SideContact.PUSH
+		return SideContact.BLOCKED
+	return SideContact.CLEAR
 
 
-func boost_car_ahead(lane: int, driver_progress: float, reach: float = INF) -> bool:
+func push_from_behind(driver_progress: float, lateral: float, speed: float) -> float:
+	if _finale:
+		return 0.0
+	for car in _cars:
+		if not car.in_flow() or car.shunt_left > 0.0 or absf(car.lateral - lateral) >= Cab.HALF_WIDTH + car.half_width:
+			continue
+		var gap := _reference_progress + car.gap - driver_progress
+		var closing := speed - car.current_speed
+		if gap >= 0.0 and gap <= Cab.FRONT_LENGTH + car.half_length + 0.24 and closing > 0.85:
+			_report_player_contact(car)
+			car.shunt_speed = clampf(closing * 0.75, 2.1, 7.0)
+			car.shunt_left = 0.52
+			return clampf(0.45 + closing * 0.06, 0.45, 1.0)
+	return 0.0
+
+
+func boost_car_ahead(lane: int, driver_progress: float, reach: float = INF, reply: bool = false) -> bool:
 	var closest: Car
 	for car in _cars:
-		var gap := _reference_progress + car.gap - driver_progress
-		if car.in_flow() and car.occupies_lane(lane) and gap > 0.0 and gap <= reach and (closest == null or car.gap < closest.gap):
+		var gap := _reference_progress + car.gap - car.half_length - driver_progress
+		if car.in_flow() and car.occupies_lane(lane) and gap >= -0.5 and gap <= reach and (closest == null or car.gap < closest.gap):
 			closest = car
 	if closest == null:
 		return false
 	closest.boost_left = HORN_DURATION
+	closest.horn_yield_pending = true
+	if reply and closest.horn_cooldown <= 0.0:
+		_honk(closest)
 	if closest.body != null:
 		closest.body.set_surface_override_material(0, closest.horn_color)
 	return true
 
 
 func advance(delta: float, player_lateral: float, player_speed: float, parked: bool, road: Road, progress: float, rival_progress: float, rival_lateral: float) -> bool:
-	_cars.sort_custom(func(a: Car, b: Car) -> bool: return a.gap > b.gap)
 	_rival_progress = rival_progress
 	_rival_lateral = rival_lateral
+	if _traffic_suppressed:
+		_reference_progress = progress
+		return false
+	_cars.sort_custom(func(a: Car, b: Car) -> bool: return a.gap > b.gap)
 	for car in _cars:
 		if car.in_flow():
+			if car.horn_yield_pending and car.boost_left > 0.0 and car.merge_time >= CAR_MERGE_SECONDS:
+				for direction: int in [-1, 1]:
+					var target := car.lane + direction
+					if target >= 0 and target < Road.LANE_COUNT and _car_lane_is_clear(car, target, progress, player_lateral, player_speed):
+						_begin_merge(car, target)
+						car.horn_yield_pending = false
+						break
 			_advance_merge(car, delta, progress, player_lateral, player_speed)
 	var leaders: Array[Car] = []
 	var collided := false
@@ -283,7 +397,12 @@ func advance(delta: float, player_lateral: float, player_speed: float, parked: b
 		if car.scatter_side != 0.0:
 			_advance_scattered(car, delta, previous_position - progress)
 			continue
-		var desired_gap := previous_position - progress + car.speed * delta + HORN_SPEED_BONUS * boosted_seconds
+		var yielding := car.yield_left > 0.0
+		var requested_speed := minf(car.speed, car.yield_speed) if yielding else car.speed
+		var shunt := car.shunt_speed * (car.shunt_left / 0.52)
+		var desired_gap := previous_position - progress + (requested_speed + shunt) * delta + HORN_SPEED_BONUS * boosted_seconds
+		car.shunt_left = maxf(0.0, car.shunt_left - delta)
+		car.yield_left = maxf(0.0, car.yield_left - delta)
 		if previous_position <= rival_progress and absf(car.lateral - rival_lateral) < RIVAL_LATERAL_CLEARANCE:
 			desired_gap = minf(desired_gap, rival_progress - progress - CAR_SPACING)
 		if previous_position <= _blocker_progress and absf(car.lateral - _blocker_lateral) < RIVAL_LATERAL_CLEARANCE:
@@ -296,7 +415,10 @@ func advance(delta: float, player_lateral: float, player_speed: float, parked: b
 		for leader in leaders:
 			if absf(leader.lateral - car.lateral) < leader.half_width + car.half_width + 0.18:
 				desired_gap = minf(desired_gap, leader.gap - CAR_SPACING)
-		var traffic_gap := maxf(previous_position - progress, desired_gap)
+		var minimum_gap := previous_position - progress
+		if yielding and requested_speed < 0.0:
+			minimum_gap = _reverse_limit(car, _reference_progress - progress, minimum_gap + requested_speed * delta)
+		var traffic_gap := maxf(minimum_gap, desired_gap)
 		if not parked and absf(car.lateral - player_lateral) < Cab.HALF_WIDTH + car.half_width:
 			if (ahead and traffic_gap < contact_gap + 0.55) or (not ahead and traffic_gap > -contact_gap):
 				collided = collided or not car.touching
@@ -308,8 +430,12 @@ func advance(delta: float, player_lateral: float, player_speed: float, parked: b
 		else:
 			car.touching = false
 		car.gap = traffic_gap
-		var distance := maxf(0.0, progress + car.gap - previous_position)
+		var distance := progress + car.gap - previous_position
 		car.current_speed = distance / delta
+		car.horn_cooldown = maxf(0.0, car.horn_cooldown - delta)
+		if car.horn_cooldown == 0.0 and absf(traffic_gap) < 33.0:
+			if car.current_speed + 2.0 < car.speed or (absf(car.lateral - player_lateral) < 4.0 and absf(traffic_gap) < 14.0):
+				_honk(car)
 		car.wheels.roll(distance)
 		leaders.append(car)
 		car.boost_left -= boosted_seconds
@@ -321,6 +447,19 @@ func advance(delta: float, player_lateral: float, player_speed: float, parked: b
 			_recycle(car, -1.0 if car.gap > FAR_AHEAD else 1.0, progress)
 	place_cars(road, progress)
 	return collided
+
+
+func _reverse_limit(car: Car, reference_shift: float, limit: float) -> float:
+	for other in _cars:
+		if other != car and other.in_flow() and other.gap < car.gap and absf(car.lateral - other.lateral) < 2.0:
+			limit = maxf(limit, minf(car.gap, other.gap + CAR_SPACING) + reference_shift)
+	return limit
+
+
+func _honk(car: Car) -> void:
+	car.horn_cooldown = 7.0 + fposmod(car.slot * 1.9 + car.lane * 2.7, 7.0)
+	if DisplayServer.get_name() != "headless":
+		car.horn.play()
 
 
 func _advance_merge(car: Car, delta: float, progress: float, player_lateral: float, player_speed: float) -> void:
@@ -344,10 +483,15 @@ func _advance_merge(car: Car, delta: float, progress: float, player_lateral: flo
 		var current_room := _space_ahead(origin, car.lane, car)
 		if room < minf(26.0, current_room + 5.0):
 			continue
-		car.merge_start = car.lateral
-		car.merge_time = 0.0
-		car.lane = target
+		_begin_merge(car, target)
 		return
+
+
+func _begin_merge(car: Car, lane: int) -> void:
+	car.merge_start = car.lateral
+	car.merge_time = 0.0
+	car.lane = lane
+	car.yield_left = 0.0
 
 
 func _car_lane_is_clear(car: Car, lane: int, player_progress: float, player_lateral: float, player_speed: float) -> bool:
@@ -403,19 +547,35 @@ func stage_finale(road: Road, progress: float) -> void:
 	place_cars(road, progress)
 
 
-func scatter_in_rival_path(rival_progress: float, rival_lateral: float, half_length: float) -> int:
+func scatter_in_path(driver_progress: float, lateral: float, front_length: float, half_width: float, rammer: Node3D) -> int:
 	var hits := 0
 	for car in _cars:
-		if not car.in_flow() or absf(car.lateral - rival_lateral) >= RIVAL_LATERAL_CLEARANCE:
+		if not car.in_flow() or absf(car.lateral - lateral) >= half_width + car.half_width + 0.12:
 			continue
-		var gap := _reference_progress + car.gap - rival_progress
-		if gap >= -car.half_length and gap <= half_length + car.half_length + 1.0:
+		var gap := _reference_progress + car.gap - driver_progress
+		if gap >= -car.half_length and gap <= front_length + car.half_length + 0.65:
+			_show_explosion(rammer, car.model.global_position, front_length)
 			car.scatter_side = _next_scatter_side
 			car.scatter_time = 0.0
 			car.touching = false
 			_next_scatter_side = -_next_scatter_side
 			hits += 1
 	return hits
+
+
+func _show_explosion(rammer: Node3D, impact_point: Vector3, front_length: float) -> void:
+	var sprite := AnimatedSprite3D.new()
+	sprite.name = "FinaleExplosion"
+	sprite.sprite_frames = _explosion_frames
+	sprite.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	sprite.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	sprite.pixel_size = 0.070
+	sprite.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	sprite.animation_finished.connect(sprite.queue_free)
+	rammer.add_child(sprite)
+	var side := rammer.to_local(impact_point).x
+	sprite.position = Vector3(clampf(side, -1.6, 1.6), 1.6, -front_length - 2.5)
+	sprite.play(EXPLOSION_ANIMATION)
 
 
 func _advance_scattered(car: Car, delta: float, gap: float) -> void:
@@ -483,14 +643,33 @@ func _reset_car(car: Car, gap: float, speed: float) -> void:
 	car.merge_start = car.lateral
 	car.merge_time = CAR_MERGE_SECONDS
 	car.merge_cooldown = _rng.randf_range(14.0, 32.0)
+	car.horn.stop()
 	car.touching = false
+	car.player_penalized = false
 	car.boost_left = 0.0
+	car.horn_yield_pending = false
+	car.shunt_left = 0.0
+	car.yield_left = 0.0
 	car.swallowed = false
 	car.scatter_side = 0.0
 	car.scatter_time = 0.0
 	car.model.show()
 	if car.body != null:
 		car.body.set_surface_override_material(0, car.color)
+
+
+func set_traffic_suppressed(active: bool, road: Road, progress: float) -> void:
+	if active == _traffic_suppressed:
+		return
+	_traffic_suppressed = active
+	for car in _cars:
+		if active:
+			car.model.hide()
+			car.horn.stop()
+		else:
+			_recycle(car, 1.0 if car.slot % 2 == 0 else -1.0, progress)
+	if not active:
+		place_cars(road, progress)
 
 
 func _spawn_clear(car: Car, gap: float, player_progress: float) -> bool:
@@ -509,17 +688,23 @@ func _spawn_clear(car: Car, gap: float, player_progress: float) -> bool:
 	return true
 
 
-func absorb_ahead(delta: float, reach: float, target: Vector3, road: Road, progress: float) -> int:
+func absorb_in_beam(delta: float, footprint: Vector3, radius: float, target: Vector3, road: Road, progress: float) -> int:
+	if _traffic_suppressed:
+		return 0
 	var absorbed := 0
 	for car in _cars:
-		if car.in_flow() and car.gap > 4.0 and car.gap < reach:
-			car.swallowed = true
-			absorbed += 1
+		if radius > 0.0 and car.in_flow():
+			var offset := car.model.global_position - footprint
+			offset.y = 0.0
+			if offset.length_squared() <= radius * radius:
+				car.swallowed = true
+				car.horn.stop()
+				absorbed += 1
 		if not car.swallowed:
 			continue
 		car.headlights.set_beam_visible(false)
-		car.model.position = car.model.position.lerp(target, minf(1.0, delta * 7.0))
-		car.model.scale *= exp(-delta * 5.0)
+		car.model.global_position = car.model.global_position.lerp(target, 1.0 - exp(-delta * 4.8))
+		car.model.scale *= exp(-delta * 3.2)
 		if car.model.scale.x < 0.14:
 			_recycle(car, -1.0, progress)
 			car.model.transform = road.sample(progress + car.gap, car.lateral)

@@ -2,6 +2,7 @@ extends RefCounted
 
 const Blocks = preload("res://game/blocks.gd")
 const FORWARD_ROTATION := -PI * 0.5
+static var _reduced_palettes: Dictionary[Texture2D, Texture2D] = {}
 
 
 static func vehicle_model(parent: Node3D, source: PackedScene, model_scale: float) -> Node3D:
@@ -32,5 +33,25 @@ static func paint(mesh: MeshInstance3D, index: int, color: Color) -> StandardMat
 	var material := Blocks.material(color)
 	if imported != null and (imported.albedo_texture != null or imported.albedo_color != Color.WHITE):
 		material = imported.duplicate() as StandardMaterial3D
+		if material.albedo_texture != null:
+			material.albedo_texture = posterized_albedo(material.albedo_texture)
 	mesh.set_surface_override_material(index, material)
 	return material
+
+
+static func posterized_albedo(source: Texture2D) -> Texture2D:
+	if _reduced_palettes.has(source):
+		return _reduced_palettes[source]
+	var pixels := source.get_image()
+	if pixels == null or pixels.is_empty() or pixels.is_compressed() and pixels.decompress() != OK:
+		return source
+	var with_mipmaps := pixels.has_mipmaps()
+	pixels.clear_mipmaps()
+	pixels.convert(Image.FORMAT_RGBA4444)
+	pixels.convert(Image.FORMAT_RGBA8)
+	if with_mipmaps:
+		pixels.generate_mipmaps()
+	var texture := ImageTexture.create_from_image(pixels)
+	texture.resource_name = source.resource_path.get_file().get_basename() + " (16 shades)"
+	_reduced_palettes[source] = texture
+	return texture

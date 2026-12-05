@@ -1,14 +1,16 @@
 extends Node
 
+const TRAFFIC_HORN = preload("res://audio/horn.wav")
+
 enum Event {
 	HORN, LANE_CHANGE, COLLISION, ARRIVAL, MISSED_STOP, DEPARTURE, PASSENGER_EXIT, PASSENGER_BOARD,
 	INTRO_CHALLENGE, INTRO_REV, INTRO_WORD_BE, INTRO_WORD_FIRST, INTRO_COUNTDOWN, INTRO_TICK, INTRO_GO,
 }
 
-@export var horn: AudioStream = preload("res://audio/horn.wav")
+@export var horn: AudioStream = TRAFFIC_HORN
 @export var held_horn: AudioStream = preload("res://audio/horn_hold.wav")
 @export var lane_change: AudioStream
-@export var collision: AudioStream
+@export var collision: AudioStream = preload("res://audio/impact.wav")
 @export var arrival: AudioStream
 @export var missed_stop: AudioStream
 @export var departure: AudioStream
@@ -25,6 +27,20 @@ enum Event {
 
 var _players: Dictionary[Event, AudioStreamPlayer] = {}
 var _held_horn_player := AudioStreamPlayer.new()
+
+
+static func spatial_horn(parent: Node3D, pitch: float, volume: float) -> AudioStreamPlayer3D:
+	var player := AudioStreamPlayer3D.new()
+	player.name = "Horn"
+	player.stream = TRAFFIC_HORN
+	player.pitch_scale = pitch
+	player.volume_db = volume
+	player.unit_size = 23.0
+	player.max_distance = 66.0
+	player.attenuation_filter_cutoff_hz = 12000.0
+	player.attenuation_filter_db = -4.0
+	parent.add_child(player)
+	return player
 
 
 func _ready() -> void:

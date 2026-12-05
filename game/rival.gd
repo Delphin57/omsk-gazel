@@ -9,14 +9,20 @@ const Cab = preload("res://game/cab.gd")
 const VehicleLights = preload("res://game/vehicle_lights.gd")
 const WheelRig = preload("res://game/wheel_rig.gd")
 const BusStop = preload("res://game/bus_stop.gd")
-const InterfaceFont = preload("res://fonts/vcrosdmonorus_vhsicons.ttf")
+const AudioEvents = preload("res://game/audio_events.gd")
 
 const LANE := 2
 const CRUISE_SPEED := 20.0
 const ACCELERATION := 4.0
 const BRAKING := 4.8
-const DEPARTURE_CUE_DISTANCE := 12.0
+const PLATFORM_SECONDS := 3.8
 const LANE_DRIFT_SPEED := 5.4
+
+class FadeSurface:
+	var mesh: MeshInstance3D
+	var index: int
+	var original: Material
+	var faded: StandardMaterial3D
 
 @export_range(0.0, 2.0) var engine_vibration := 1.0
 
@@ -35,13 +41,17 @@ var half_width := 0.0
 var drift_yaw := 0.0
 
 var _speed := 0.0
-var _horn := AudioStreamPlayer3D.new()
+var _horn: AudioStreamPlayer3D
 var _passing_sound := AudioStreamPlayer3D.new()
 var _model: Node3D
 var _wheels := WheelRig.new()
 var _wheel_progress := -19.0
 var _motion_time := 0.0
 var _rev_strength := 0.0
+var _platform_left := 0.0
+var _fade_surfaces: Array[FadeSurface] = []
+var _fading := false
+var _headlights: VehicleLights
 
 
 func _ready() -> void:
@@ -52,32 +62,20 @@ func _ready() -> void:
 		var mesh := child as MeshInstance3D
 		var hull := mesh.get_aabb().get_longest_axis_size() > 0.04
 		ModelParts.paint(mesh, 0, Color("945abb") if hull else Color("292b30"))
-	var marking := Label3D.new()
-	marking.text = "СОПЕРНИК"
-	marking.font = InterfaceFont
-	marking.font_size = 36
-	marking.pixel_size = 0.011
-	marking.outline_size = 4
 	var bounds := ModelParts.model_bounds(model)
 	half_length = bounds.size.z * 0.5
 	half_width = bounds.size.x * 0.5
 	var headlights := VehicleLights.new()
+	_headlights = headlights
 	model.add_child(headlights)
 	headlights.setup(bounds)
 	_wheels.bind(model)
-	marking.position = Vector3(0, bounds.end.y * 0.62, bounds.end.z + 0.015)
-	model.add_child(marking)
-	_horn.name = "Horn"
-	_horn.stream = preload("res://audio/horn.wav")
-	_horn.unit_size = 12.0
-	_horn.pitch_scale = 0.85
-	_horn.volume_db = -3.0
-	add_child(_horn)
+	_horn = AudioEvents.spatial_horn(self, 0.84, 3.0)
 	_passing_sound.name = "PassingEngine"
 	_passing_sound.stream = preload("res://audio/rival_pass.wav")
-	_passing_sound.unit_size = 9.0
+	_passing_sound.unit_size = 19.0
 	_passing_sound.max_distance = 55.0
-	_passing_sound.volume_db = -1.0
+	_passing_sound.volume_db = 1.0
 	add_child(_passing_sound)
 	position.x = Road.lane_center(LANE)
 	position.z = -progress
@@ -88,10 +86,10 @@ func _process(delta: float) -> void:
 	_rev_strength = move_toward(_rev_strength, 0.0, delta * 2.0)
 	var moving := smoothstep(2.0, 13.0, _speed) if visible and not at_platform else 0.0
 	_model.position.x = (sin(_motion_time * 4.7) + 0.4 * sin(_motion_time * 7.3)) * moving * 0.13
-	_model.position.y = sin(_motion_time * 41.0) * (0.008 + 0.021 * _rev_strength) * engine_vibration
-	_model.rotation.x = sin(_motion_time * 37.0) * (0.003 + 0.013 * _rev_strength) * engine_vibration
+	_model.position.y = sin(_motion_time * 41.0) * (lerpf(0.002, 0.008, moving) + 0.021 * _rev_strength) * engine_vibration
+	_model.rotation.x = sin(_motion_time * 37.0) * (lerpf(0.001, 0.003, moving) + 0.013 * _rev_strength) * engine_vibration
 	_model.rotation.y = cos(_motion_time * 4.7) * moving * 0.027
-	_model.rotation.z = sin(_motion_time * 32.0) * 0.003 * engine_vibration
+	_model.rotation.z = sin(_motion_time * 32.0) * lerpf(0.001, 0.003, moving) * engine_vibration
 
 
 func rev(intensity: float) -> void:
@@ -117,12 +115,48 @@ func play_pass() -> void:
 		_passing_sound.play()
 
 
+func set_visual_alpha(alpha: float) -> void:
+	visible = alpha > 0.0
+	_headlights.set_beam_visible(alpha >= 0.5)
+	if alpha >= 1.0:
+		if _fading:
+			for surface in _fade_surfaces:
+				surface.mesh.set_surface_override_material(surface.index, surface.original)
+		_fading = false
+		return
+	if _fade_surfaces.is_empty():
+		for node in _model.find_children("*", "MeshInstance3D", true, false):
+			var mesh := node as MeshInstance3D
+			for index in mesh.mesh.get_surface_count():
+				var source := mesh.get_active_material(index) as StandardMaterial3D
+				if source == null:
+					continue
+				var surface := FadeSurface.new()
+				surface.mesh = mesh
+				surface.index = index
+				surface.original = mesh.get_surface_override_material(index)
+				surface.faded = source.duplicate() as StandardMaterial3D
+				surface.faded.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+				_fade_surfaces.append(surface)
+	for surface in _fade_surfaces:
+		surface.faded.albedo_color.a = alpha
+		if not _fading:
+			surface.mesh.set_surface_override_material(surface.index, surface.faded)
+	_fading = true
+
+
+func skip_platform(penalty: int, sound: bool = true) -> void:
+	score = maxi(0, score - penalty)
+	if sound:
+		honk()
+	checkpoint += 1
+
+
 func advance(
 	delta: float,
 	clock: float,
-	player_progress: float,
 	stops: PackedFloat32Array,
-	player_served: Array[bool],
+	wants_platform: bool,
 	finish_distance: float,
 	points_per_passenger: int,
 	missed_stop_penalty: int,
@@ -131,27 +165,19 @@ func advance(
 		# Roll out from under the finish marker after the recorded crossing.
 		progress = minf(progress + CRUISE_SPEED * delta, minf(finish_distance + 120.0, maxf(progress, traffic_limit)))
 	elif at_platform:
-		if stops[checkpoint] - player_progress <= DEPARTURE_CUE_DISTANCE:
+		_platform_left -= delta
+		if _platform_left <= 0.0:
 			at_platform = false
 			checkpoint += 1
-			travel_lane = LANE
+			travel_lane = Road.BUS_LANE
 	else:
-		var stopping_point := INF
-		if checkpoint < stops.size() and not player_served[checkpoint]:
-			stopping_point = stops[checkpoint]
+		var stopping_point := stops[checkpoint] if wants_platform else INF
 		_roll(delta, stopping_point)
 		if checkpoint < stops.size() and progress >= stops[checkpoint]:
-			if player_served[checkpoint]:
-				score = maxi(0, score - missed_stop_penalty)
-				honk()
-				checkpoint += 1
-			else:
+			if wants_platform and absf(lateral - Road.PARKING_X) <= 0.34:
 				collect_at(stops[checkpoint], points_per_passenger)
-				# Leave right away when the player is already in the approach zone.
-				if stops[checkpoint] - player_progress <= DEPARTURE_CUE_DISTANCE:
-					at_platform = false
-					checkpoint += 1
-					travel_lane = LANE
+			elif not wants_platform:
+				skip_platform(missed_stop_penalty)
 		if progress >= finish_distance:
 			time = clock
 
@@ -159,6 +185,8 @@ func advance(
 func collect_at(distance: float, points_per_passenger: int) -> void:
 	progress = distance
 	at_platform = true
+	_platform_left = PLATFORM_SECONDS
+	travel_lane = Road.BUS_LANE
 	_speed = 0.0
 	var exits := mini(passengers, BusStop.QUEUE_SIZE)
 	score += exits * points_per_passenger
@@ -200,7 +228,7 @@ func next_lateral(delta: float) -> float:
 
 
 static func lane_target(lane: int) -> float:
-	return -Road.PARKING_X if lane < 0 else Road.lane_center(lane)
+	return Road.lane_center(lane)
 
 
 func place_on_road(road: Road, delta: float) -> void:

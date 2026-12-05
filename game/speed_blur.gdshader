@@ -3,7 +3,10 @@ render_mode unshaded;
 
 uniform sampler2D scene_color : hint_screen_texture, repeat_disable, filter_nearest;
 uniform float strength : hint_range(0.0, 1.0) = 0.0;
-const float GRID_HEIGHT = 720.0;
+uniform float pixel_height = 480.0;
+uniform float color_steps = 11.0;
+uniform float posterization : hint_range(0.0, 1.0) = 0.9;
+uniform float dithering : hint_range(0.0, 1.0) = 0.3;
 
 float bayer_cell(vec2 pixel) {
 	vec2 parity = mod(pixel, 2.0);
@@ -11,9 +14,10 @@ float bayer_cell(vec2 pixel) {
 }
 
 void fragment() {
-	vec2 grid = vec2(round(GRID_HEIGHT * SCREEN_PIXEL_SIZE.y / SCREEN_PIXEL_SIZE.x), GRID_HEIGHT);
+	float height = pixel_height > 0.0 ? pixel_height : 1.0 / SCREEN_PIXEL_SIZE.y;
+	vec2 grid = vec2(round(height * SCREEN_PIXEL_SIZE.y / SCREEN_PIXEL_SIZE.x), height);
 	vec2 pixel = floor(SCREEN_UV * grid);
-	vec2 uv = (pixel + 0.5) / grid;
+	vec2 uv = pixel_height > 0.0 ? (pixel + 0.5) / grid : SCREEN_UV;
 	vec3 color = textureLod(scene_color, uv, 0.0).rgb;
 
 	vec2 ray = uv - vec2(0.5, 0.47);
@@ -33,6 +37,6 @@ void fragment() {
 	color *= mix(vec3(1.0), vec3(0.89, 0.91, 0.90), smoothstep(0.24, 0.72, length(ray)));
 	float dither = (4.0 * bayer_cell(pixel) + bayer_cell(floor(pixel * 0.5)) + 0.5) / 16.0 - 0.5;
 	vec3 perceptual = pow(clamp(color, 0.0, 1.0), vec3(0.85));
-	vec3 posterized = clamp(floor(perceptual * 31.0 + 0.5 + dither) / 31.0, 0.0, 1.0);
-	COLOR = vec4(pow(posterized, vec3(1.0 / 0.85)), 1.0);
+	vec3 posterized = clamp(floor(perceptual * color_steps + 0.5 + dithering * dither) / color_steps, 0.0, 1.0);
+	COLOR = vec4(mix(color, pow(posterized, vec3(1.0 / 0.85)), posterization), 1.0);
 }

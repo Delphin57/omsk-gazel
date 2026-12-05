@@ -6,7 +6,7 @@ const Cab = preload("res://game/cab.gd")
 const Road = preload("res://game/road.gd")
 
 enum Stage {
-	FADE, BOARDING, MAP, SPEEDOMETER, WAIT_GAS, APPROACH,
+	BOARDING, MAP, SPEEDOMETER, WAIT_GAS, APPROACH,
 	LOOK_LEFT, LOOK_RIGHT, CHALLENGE, REV, WORD_BE, RED_AGAIN, WORD_FIRST, COUNTDOWN, COMPLETE,
 }
 
@@ -23,7 +23,7 @@ const RACE_PROMPTS: Array[String] = [
 	"ГОНИТЕ",
 ]
 
-var stage := Stage.FADE
+var stage := Stage.BOARDING
 var _time := 0.0
 var _platform: BusStop
 var _honks := 0
@@ -44,17 +44,17 @@ func begin() -> void:
 	_platform.transform = game.road.sample(START_POSITION).translated_local(
 		Vector3(BusStop.PLATFORM_X, 0.0, BusStop.DRIVER_OFFSET_Z)
 	)
-	_platform.prepare_service(0, BusStop.QUEUE_SIZE, true)
+	_platform.prepare_service(PackedInt32Array(), BusStop.QUEUE_SIZE, true)
 	game.cab.place(game.road.sample(START_POSITION), game.lane, true, 1.0)
 	game.cab.set_service_door(true)
-	game.cab.guide_view(deg_to_rad(-86.0), -0.23, 3.0)
+	game.cab.guide_view(0.0, -0.50, 3.0)
 	game.rival.travel_lane = RIVAL_LANE
 	game.rival.lateral = Road.lane_center(RIVAL_LANE)
 	game.rival.hide()
 	game.traffic.stage_opening(game.road, START_POSITION, 0.0)
 	game.speed_view.set_speed_fraction(0.0)
 	game.dashboard.set_race_clock_visible(false)
-	game.dashboard.set_intro_fade(1.0)
+	_enter(Stage.BOARDING)
 
 
 func handle_input(event: InputEvent) -> void:
@@ -65,7 +65,6 @@ func handle_input(event: InputEvent) -> void:
 		if stage == Stage.BOARDING:
 			_honks += 1
 			_boarding_charge = minf(3.0, _boarding_charge + 0.85)
-			_show_boarding_prompt()
 		elif stage == Stage.CHALLENGE:
 			_enter(Stage.REV)
 	elif event.is_action_released("honk"):
@@ -77,10 +76,6 @@ func handle_input(event: InputEvent) -> void:
 func advance(delta: float) -> void:
 	_time += delta
 	match stage:
-		Stage.FADE:
-			game.dashboard.set_intro_fade(1.0 - smoothstep(0.0, 1.3, _time))
-			if _time >= 1.3:
-				_enter(Stage.BOARDING)
 		Stage.BOARDING:
 			_board_passengers(delta)
 		Stage.MAP:
@@ -101,6 +96,9 @@ func advance(delta: float) -> void:
 			game.cab.guide_view(deg_to_rad(-12.0), 0.08, delta)
 			if _time >= 0.9:
 				_enter(Stage.CHALLENGE)
+		Stage.CHALLENGE:
+			if _time < 0.50:
+				game.cab.guide_view(0.0, -0.50, delta)
 		Stage.REV:
 			game.cab.guide_view(deg_to_rad(83.0), -0.04, delta)
 			game.rival.rev(1.35)
@@ -120,6 +118,7 @@ func advance(delta: float) -> void:
 				_enter(Stage.COUNTDOWN)
 		Stage.COUNTDOWN:
 			_advance_countdown(delta)
+	_update_cabin_prompt()
 	game._update_hud()
 
 
@@ -140,23 +139,21 @@ func _enter(next: Stage) -> void:
 	stage = next
 	_time = 0.0
 	game.dashboard.show_intro_prompt("")
+	game.dashboard.show_cabin_prompt("")
 	match stage:
-		Stage.BOARDING:
-			_show_boarding_prompt()
 		Stage.MAP:
 			game.cab.power_display(false)
-			game.dashboard.show_intro_prompt("На карте видно, где вы и сколько метров до следующей остановки")
 		Stage.SPEEDOMETER:
 			game.cab.power_display(true)
-			game.dashboard.show_intro_prompt("Спидометр показывает, насколько мощно вы мчитесь")
 		Stage.WAIT_GAS:
 			game.dashboard.show_intro_prompt("Нажмите W, чтобы тронуться")
 		Stage.APPROACH:
 			game.cab.set_service_door(false)
 		Stage.LOOK_LEFT:
-			game.audio.play(AudioEvents.Event.INTRO_CHALLENGE)
-		Stage.CHALLENGE:
-			game.dashboard.show_intro_prompt("Посигнальте, чтобы принять вызов  [ПРОБЕЛ]")
+			if game.audio.intro_challenge != null:
+				game.audio.play(AudioEvents.Event.INTRO_CHALLENGE)
+			else:
+				game.rival.honk()
 		Stage.REV:
 			game.audio.play(AudioEvents.Event.INTRO_REV)
 		Stage.WORD_BE:
@@ -165,7 +162,7 @@ func _enter(next: Stage) -> void:
 		Stage.RED_AGAIN:
 			game.dashboard.show_intro_card("")
 		Stage.WORD_FIRST:
-			game.dashboard.show_intro_card("БУДЬ ПЕРВЫМ", Color("ff5750"), false)
+			game.dashboard.show_intro_card("ПЕРВЫМ", Color("ff5750"))
 			game.audio.play(AudioEvents.Event.INTRO_WORD_FIRST)
 		Stage.COUNTDOWN:
 			game.dashboard.show_intro_card("")
@@ -182,11 +179,18 @@ func _enter(next: Stage) -> void:
 			update_race_prompts(0.0)
 
 
-func _show_boarding_prompt() -> void:
-	game.dashboard.show_intro_prompt(
-		"ПРОБЕЛ – посигналить. Чем чаще сигналите, тем быстрее садятся пассажиры.  %d/%d"
-		% [mini(_honks, REQUIRED_HONKS), REQUIRED_HONKS]
-	)
+func _update_cabin_prompt() -> void:
+	var camera: Camera3D = game.cab._camera
+	match stage:
+		Stage.BOARDING:
+			var text := "ПРОБЕЛ — сигнал и быстрая посадка  %d/%d" % [mini(_honks, REQUIRED_HONKS), REQUIRED_HONKS]
+			game.dashboard.show_cabin_prompt(text, camera, game.cab.steering_hint_anchor())
+		Stage.MAP:
+			game.dashboard.show_cabin_prompt("Карта и расстояние до остановки", camera, game.cab.display_hint_anchor(false))
+		Stage.SPEEDOMETER:
+			game.dashboard.show_cabin_prompt("Текущая скорость", camera, game.cab.display_hint_anchor(true))
+		Stage.CHALLENGE:
+			game.dashboard.show_cabin_prompt("ПРОБЕЛ — принять вызов", camera, game.cab.steering_hint_anchor())
 
 
 func _board_passengers(delta: float) -> void:
@@ -194,9 +198,9 @@ func _board_passengers(delta: float) -> void:
 	_boarding_charge = move_toward(_boarding_charge, 0.0, delta * 0.42)
 	while _boarding_progress >= BOARD_SECONDS and _arrivals < BusStop.QUEUE_SIZE:
 		_boarding_progress -= BOARD_SECONDS
+		game.cab.board_passenger(_arrivals, _platform.boarding_variant(_arrivals))
 		_arrivals += 1
 	game.passengers = _arrivals
-	game.cab.set_passengers(game.passengers)
 	_platform.show_exchange(0, _arrivals, 0.0, _boarding_progress / BOARD_SECONDS)
 	if _honks >= REQUIRED_HONKS and _arrivals >= BusStop.QUEUE_SIZE:
 		_enter(Stage.MAP)

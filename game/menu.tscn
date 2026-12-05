@@ -1,8 +1,8 @@
-[gd_scene load_steps=2 format=3]
+[gd_scene format=3 uid="uid://op2srw48jdgk"]
 
-[ext_resource type="Script" path="res://game/menu.gd" id="1_menu"]
+[ext_resource type="Script" uid="uid://d2xixb730q4q" path="res://game/menu.gd" id="1_menu"]
 
-[node name="MainMenu" type="CanvasLayer"]
+[node name="MainMenu" type="CanvasLayer" unique_id=300532160]
 process_mode = 3
 layer = 10
 script = ExtResource("1_menu")
