@@ -9,31 +9,29 @@ const AMBER := Color("ffce79")
 const MINT := Color("a9debc")
 const ALERT := Color("ffab96")
 const TRACK := Color("414b49")
-const ROUTE_BAR_WIDTH := 386.0
 
 var _root := Control.new()
-var _timer: Label
-var _phase: Label
-var _destination: Label
-var _status: Label
-var _timer_bar: ColorRect
-var _speed: Label
 var _score: Label
 var _passengers: Label
 var _lane_marks: Array[ColorRect] = []
 var _toast: Panel
 var _toast_label: Label
 var _toast_left := 0.0
-var _capture: Panel
-var _capture_label: Label
 var _race_clock: Label
-var _start: Panel
-var _start_title: Label
-var _start_hint: Label
+var _intro_fade: ColorRect
+var _intro_title: Label
+var _intro_hint: Label
+var _countdown: Label
+var _shake_time := 0.0
+var _hint_shaking := false
 var _results: Panel
 var _result_title: Label
 var _result_player_points: Label
 var _result_player_time: Label
+var _result_rival_points: Label
+var _result_rival_status: Label
+var _result_rank: Label
+var _result_delivered: Label
 
 
 func _ready() -> void:
@@ -44,12 +42,16 @@ func _ready() -> void:
 	_build_header()
 	_build_footer()
 	_build_race_panels()
-	_capture = _panel(Vector2(0.5, 0.5), Rect2(-222, -44, 444, 88))
-	_capture_label = _label(_capture, "", Rect2(12, 12, 420, 36), 25, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
-	_label(_capture, "Esc освобождает курсор", Rect2(12, 51, 420, 23), 16, MUTED, HORIZONTAL_ALIGNMENT_CENTER)
+	_build_intro()
 
 
 func _process(delta: float) -> void:
+	if _hint_shaking:
+		_shake_time += delta
+		var offset := roundf(sin(_shake_time * 68.0) * 4.0)
+		_intro_hint.offset_left = -540.0 + offset
+		_intro_hint.offset_right = 540.0 + offset
+		_intro_hint.offset_top = -132.0 + roundf(cos(_shake_time * 93.0) * 3.0)
 	if _toast_left <= 0.0:
 		return
 	_toast_left -= delta
@@ -57,74 +59,62 @@ func _process(delta: float) -> void:
 		_toast.hide()
 
 
-func update_distance(destination: String, distance: float, final_leg: bool, right_lane: bool, approach: float, leg_length: float) -> void:
-	_timer.text = "%d м" % ceili(distance)
-	_phase.text = "ФИНИШНАЯ ПРЯМАЯ" if final_leg else "СЛЕДУЮЩАЯ ОСТАНОВКА"
-	_destination.text = destination
-	var tint := PAPER
-	if distance <= approach and not final_leg:
-		tint = MINT if right_lane else AMBER
-	_status.text = "Крайняя правая полоса у платформы"
-	if final_leg:
-		_status.text = "Пересеките финишную черту"
-	elif distance <= approach:
-		_status.text = "Готовы к остановке" if right_lane else "Перестройтесь в правый ряд"
-	_timer.modulate = tint
-	_timer_bar.color = tint
-	_timer_bar.size.x = ROUTE_BAR_WIDTH * clampf(distance / leg_length, 0.0, 1.0)
-	_status.modulate = tint if distance <= approach else MUTED
-
-
-func update_stop(destination: String, remaining: float, duration: float) -> void:
-	_timer.text = "0:%02d" % maxi(0, ceili(remaining - 0.00001))
-	_phase.text = "СТОЯНКА"
-	_destination.text = destination
-	_timer.modulate = MINT
-	_status.modulate = MINT
-	_timer_bar.color = MINT
-	_timer_bar.size.x = ROUTE_BAR_WIDTH * remaining / duration
-
-
 func update_race(elapsed: float, _rival_score: int) -> void:
 	_race_clock.text = _format_time(elapsed)
 
 
-func show_start(challenge: bool, yellow: bool) -> void:
-	_start.show()
-	_start_title.text = "БУДЬ ПЕРВЫМ" if challenge else "СТАРТ МАРШРУТА"
-	_start_hint.text = "Жёлтый  -  приготовьтесь" if yellow else "Красный  -  ждите зелёного"
-	_start_hint.modulate = AMBER if yellow else ALERT
+func set_race_clock_visible(active: bool) -> void:
+	_race_clock.visible = active
 
 
-func show_go() -> void:
-	_start_hint.text = "Зелёный  -  W, чтобы тронуться"
-	_start_hint.modulate = MINT
+func set_intro_fade(alpha: float) -> void:
+	_intro_fade.color.a = alpha
+	_intro_fade.visible = alpha > 0.0
 
 
-func hide_start() -> void:
-	_start.hide()
+func show_intro_card(word: String, tint: Color = Color.WHITE, blackout: bool = true) -> void:
+	set_intro_fade(1.0 if blackout and not word.is_empty() else 0.0)
+	_intro_title.text = word
+	_intro_title.modulate = tint
+	_intro_title.visible = not word.is_empty()
 
 
-func show_finish(score: int, elapsed: float, rival_score: int, rival_time: float) -> void:
+func show_intro_prompt(value: String, shake: bool = false) -> void:
+	_intro_hint.text = value
+	_intro_hint.visible = not value.is_empty()
+	_hint_shaking = shake
+	_shake_time = 0.0
+	_intro_hint.offset_left = -540
+	_intro_hint.offset_right = 540
+	_intro_hint.offset_top = -132
+	_intro_hint.add_theme_font_size_override("font_size", 48 if shake else 26)
+
+
+func show_countdown(count: int) -> void:
+	_countdown.text = str(count)
+	_countdown.visible = count > 0
+
+
+func show_finish(score: int, elapsed: float, rival_score: int, rival_time: float, delivered: int) -> void:
 	_results.show()
 	_toast.hide()
-	_phase.text = "ФИНИШ"
-	_timer.text = "0 м"
-	_timer_bar.size.x = 0.0
-	_status.text = "Заезд завершён"
-	_speed.text = "00"
 	_result_player_points.text = "%d очк." % score
 	_result_player_time.text = _format_time(elapsed)
-	_result_title.text = "МАРШРУТ ЗАВЕРШЁН"
-	if rival_time < 0.0:
-		return
-	var player_tenths := roundi(elapsed * 10.0)
-	var rival_tenths := roundi(rival_time * 10.0)
-	if score == rival_score and player_tenths == rival_tenths:
-		_result_title.text = "НИЧЬЯ"
-	else:
-		var player_won := score > rival_score or (score == rival_score and player_tenths < rival_tenths)
-		_result_title.text = "ПОБЕДА" if player_won else "ПОРАЖЕНИЕ"
+	_result_rival_points.text = "%d очк." % rival_score
+	_result_rival_status.text = "В пути" if rival_time < 0.0 else _format_time(rival_time)
+	_result_title.text = "ПЕРВЫЙ" if rival_time < 0.0 or elapsed < rival_time else "ВТОРОЙ"
+	_result_rank.text = "РАНГ " + rank_for_score(score)
+	_result_delivered.text = "ДОВЕЗЛИ %d ПАСС." % delivered
+
+
+static func rank_for_score(score: int) -> String:
+	if score >= 200:
+		return "S"
+	if score >= 150:
+		return "A"
+	if score >= 90:
+		return "B"
+	return "C"
 
 
 func _format_time(seconds: float) -> String:
@@ -132,15 +122,7 @@ func _format_time(seconds: float) -> String:
 	return "%02d:%02d.%d" % [floori(tenths / 600.0), floori(tenths / 10.0) % 60, tenths % 10]
 
 
-func update_exchange(exited: int, exit_total: int, boarded: int, board_total: int, can_depart: bool) -> void:
-	if can_depart:
-		_status.text = "Обмен завершён  -  W для выезда"
-	else:
-		_status.text = "Вышли %d/%d     Вошли %d/%d" % [exited, exit_total, boarded, board_total]
-
-
-func update_driver(speed: float, lane: int, score: int, passengers: int, capacity: int) -> void:
-	_speed.text = "%02d" % roundi(speed * 3.6)
+func update_driver(lane: int, score: int, passengers: int, capacity: int) -> void:
 	_score.text = str(score)
 	_passengers.text = "%d/%d" % [passengers, capacity]
 	for index in _lane_marks.size():
@@ -155,11 +137,6 @@ func show_toast(message: String, tint: Color, duration: float = 1.65) -> void:
 	_toast.show()
 
 
-func set_capture(active: bool, has_started: bool) -> void:
-	_capture.visible = not active
-	_capture_label.text = "Щёлкните, чтобы продолжить" if has_started else "Щёлкните, чтобы начать"
-
-
 func _build_header() -> void:
 	_race_clock = _label(_root, "", Rect2(-150, 15, 300, 58), 48, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
 	_race_clock.anchor_left = 0.5
@@ -168,15 +145,6 @@ func _build_header() -> void:
 	_race_clock.offset_right = 150
 	_race_clock.add_theme_constant_override("outline_size", 4)
 	_race_clock.add_theme_color_override("font_outline_color", Color("171b1b"))
-
-	var route := _panel(Vector2(1, 0), Rect2(-438, 22, 418, 99))
-	_phase = _label(route, "", Rect2(16, 8, 278, 18), 15, MUTED)
-	_destination = _label(route, "", Rect2(16, 28, 268, 28), 21, PAPER)
-	_destination.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	_timer = _label(route, "", Rect2(286, 21, 116, 35), 30, PAPER, HORIZONTAL_ALIGNMENT_RIGHT)
-	_status = _label(route, "", Rect2(16, 60, 386, 20), 16, PAPER)
-	_bar(route, Rect2(16, 86, ROUTE_BAR_WIDTH, 3), TRACK)
-	_timer_bar = _bar(route, Rect2(16, 86, ROUTE_BAR_WIDTH, 3), PAPER)
 
 	var manifest := _panel(Vector2.ZERO, Rect2(20, 22, 194, 70))
 	_label(manifest, "СЧЁТ", Rect2(13, 9, 74, 16), 14, MUTED)
@@ -187,32 +155,53 @@ func _build_header() -> void:
 
 
 func _build_footer() -> void:
-	var instruments := _panel(Vector2(0, 1), Rect2(20, -90, 194, 70))
-	_speed = _label(instruments, "", Rect2(13, 6, 51, 39), 34, PAPER)
-	_label(instruments, "КМ/Ч", Rect2(68, 8, 98, 31), 15, MUTED)
+	var instruments := _panel(Vector2(0, 1), Rect2(20, -54, 194, 34))
 	for index in Road.LANE_COUNT:
-		_lane_marks.append(_bar(instruments, Rect2(13 + index * 43, 51, 39, 5), TRACK))
+		_lane_marks.append(_bar(instruments, Rect2(13 + index * 43, 14, 39, 5), TRACK))
 	_toast = _panel(Vector2(0.5, 1), Rect2(-290, -64, 580, 40))
 	_toast_label = _label(_toast, "", Rect2(8, 6, 564, 28), 17, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
 	_toast.hide()
 
 
 func _build_race_panels() -> void:
-	_start = _panel(Vector2(0.5, 0.5), Rect2(-215, -41, 430, 98))
-	_start_title = _label(_start, "", Rect2(16, 11, 398, 47), 36, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
-	_start_hint = _label(_start, "", Rect2(16, 61, 398, 24), 17, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
-	_start.hide()
-
-	_results = _panel(Vector2(0.5, 0.5), Rect2(-244, -123, 488, 246))
+	_results = _panel(Vector2(0.5, 0.5), Rect2(-244, -163, 488, 326))
 	_label(_results, "ИТОГ ЗАЕЗДА", Rect2(24, 17, 440, 26), 16, AMBER)
 	_result_title = _label(_results, "", Rect2(24, 46, 440, 48), 32, PAPER)
 	_bar(_results, Rect2(24, 106, 440, 1), TRACK)
-	_label(_results, "СЧЁТ", Rect2(24, 121, 206, 21), 15, MUTED)
-	_label(_results, "ВРЕМЯ", Rect2(254, 121, 210, 21), 15, MUTED, HORIZONTAL_ALIGNMENT_RIGHT)
-	_result_player_points = _label(_results, "", Rect2(24, 145, 206, 42), 30, PAPER)
-	_result_player_time = _label(_results, "", Rect2(254, 145, 210, 42), 30, PAPER, HORIZONTAL_ALIGNMENT_RIGHT)
-	_label(_results, "R  -  Новый заезд", Rect2(24, 202, 440, 23), 16, MUTED)
+	_label(_results, "СЧЁТ", Rect2(174, 121, 130, 21), 15, MUTED, HORIZONTAL_ALIGNMENT_RIGHT)
+	_label(_results, "ВРЕМЯ", Rect2(324, 121, 140, 21), 15, MUTED, HORIZONTAL_ALIGNMENT_RIGHT)
+	_label(_results, "Вы", Rect2(24, 146, 136, 35), 23, PAPER)
+	_label(_results, "Соперник", Rect2(24, 187, 136, 35), 23, MUTED)
+	_result_player_points = _label(_results, "", Rect2(174, 146, 130, 35), 23, PAPER, HORIZONTAL_ALIGNMENT_RIGHT)
+	_result_player_time = _label(_results, "", Rect2(324, 146, 140, 35), 23, PAPER, HORIZONTAL_ALIGNMENT_RIGHT)
+	_result_rival_points = _label(_results, "", Rect2(174, 187, 130, 35), 23, MUTED, HORIZONTAL_ALIGNMENT_RIGHT)
+	_result_rival_status = _label(_results, "", Rect2(324, 187, 140, 35), 17, MUTED, HORIZONTAL_ALIGNMENT_RIGHT)
+	_result_rank = _label(_results, "", Rect2(312, 49, 152, 40), 27, AMBER, HORIZONTAL_ALIGNMENT_RIGHT)
+	_result_delivered = _label(_results, "", Rect2(24, 226, 440, 28), 21, PAPER)
+	_label(_results, "R  -  Новый заезд", Rect2(24, 283, 440, 23), 16, MUTED)
 	_results.hide()
+
+
+func _build_intro() -> void:
+	_intro_fade = _bar(_root, Rect2(), Color.BLACK)
+	_intro_fade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_countdown = _intro_label(Vector2(0.5, 0.0), Rect2(-90, 14, 180, 90), 78)
+	_intro_hint = _intro_label(Vector2(0.5, 1.0), Rect2(-540, -132, 1080, 60), 26)
+	_intro_title = _intro_label(Vector2(0.5, 0.5), Rect2(-590, -83, 1180, 166), 110)
+	_intro_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	set_intro_fade(0.0)
+
+
+func _intro_label(anchor: Vector2, bounds: Rect2, font_size: int) -> Label:
+	var label := _label(_root, "", bounds, font_size, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+	label.set_anchor(SIDE_LEFT, anchor.x, true)
+	label.set_anchor(SIDE_RIGHT, anchor.x, true)
+	label.set_anchor(SIDE_TOP, anchor.y, true)
+	label.set_anchor(SIDE_BOTTOM, anchor.y, true)
+	label.add_theme_constant_override("outline_size", 5)
+	label.add_theme_color_override("font_outline_color", Color("171b1b"))
+	label.hide()
+	return label
 
 
 func _panel(anchor: Vector2, bounds: Rect2) -> Panel:

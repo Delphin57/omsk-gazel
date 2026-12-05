@@ -2,41 +2,126 @@ extends Node3D
 
 const Blocks = preload("res://game/blocks.gd")
 const Road = preload("res://game/road.gd")
+const ModelParts = preload("res://game/model_parts.gd")
+const CabDisplay = preload("res://game/cab_display.gd")
+const VehicleLights = preload("res://game/vehicle_lights.gd")
+const BUS = preload("res://new_models/gg_marchirutka (2).fbx")
+const DOOR = preload("res://new_models/gg_marchirutka_dver (2).fbx")
+const MIRRORS = preload("res://new_models/gg_marchirutka_zerkala (2).fbx")
+const MAP = preload("res://new_models/gg_marchirutka_karta (2).fbx")
+const SPEEDOMETER = preload("res://new_models/gg_marchirutka_speed (2).fbx")
+const DRIVER = preload("res://new_models/derjica_za_rul (2).fbx")
+const DRIVER_HONKING = preload("res://new_models/derjica_za_rul_biiib (2).fbx")
+
+const MODEL_SCALE := 0.9
+const FRONT_LENGTH := 3.23
+const REAR_LENGTH := 2.49
+const HALF_WIDTH := 1.21
+const LANE_SHIFT_SECONDS := 0.82
+const MERGE_BUFFER := 1.5
+const DOOR_HINGE := Vector3(0.96, 1.36, -1.68)
+const DOOR_STEP := Vector3(1.02, 1.02, -1.35)
+const DOOR_INSIDE := Vector3(0.56, 1.18, -1.35)
+
+@export_range(0.0, 2.0) var engine_vibration := 1.0
+@export_range(0.0, 2.0) var camera_shake := 1.0
 
 const MOUSE_SENSITIVITY := 0.0025
+const LOOK_YAW_LIMIT := deg_to_rad(110.0)
+const DEFAULT_LOOK_PITCH := 0.0
+const DRIVER_EYE_POSITION := Vector3(-0.57, 1.91, -1.68)
 const SEAT_ROWS := 5
 const SEATS_PER_ROW := 4
 const CAPACITY := SEAT_ROWS * SEATS_PER_ROW
 
 var _head := Node3D.new()
+var _body := Node3D.new()
 var _camera := Camera3D.new()
 var _occupants: Array[MeshInstance3D] = []
+var _driver: Node3D
+var _driver_honking: Node3D
+var _route_display: CabDisplay
+var _speedometer: CabDisplay
 var _lane_offset := 0.0
+var _lane_start := 0.0
+var _lane_target := 0.0
+var _lane_shift_time := LANE_SHIFT_SECONDS
+var _door := Node3D.new()
+var _door_open := false
+var _motion_time := 0.0
+var _engine_pitch := 0.0
+var _shake_strength := 0.0
+var _horn_held := false
+var _horn_reply_remaining := 0.0
+var headlights := VehicleLights.new()
 
 
 func _ready() -> void:
+	_body.name = "Body"
+	add_child(_body)
 	_head.name = "Head"
-	_head.position = Vector3(-0.34, 1.94, 0.36)
-	add_child(_head)
+	_head.position = DRIVER_EYE_POSITION * MODEL_SCALE
+	_body.add_child(_head)
 	_camera.name = "DriverView"
 	_camera.fov = 73.0
 	_camera.near = 0.035
 	_camera.far = 310.0
-	_camera.rotation.x = -0.06
+	_camera.rotation.x = DEFAULT_LOOK_PITCH
 	_head.add_child(_camera)
 	_camera.make_current()
 	_build_interior()
 
 
 func look(motion: Vector2) -> void:
-	_head.rotation.y = wrapf(_head.rotation.y - motion.x * MOUSE_SENSITIVITY, -PI, PI)
-	_camera.rotation.x = clampf(_camera.rotation.x - motion.y * MOUSE_SENSITIVITY, -1.40, 1.40)
+	var scaled := motion * (MOUSE_SENSITIVITY * GameSettings.look_multiplier)
+	_head.rotation.y = clampf(_head.rotation.y - scaled.x, -LOOK_YAW_LIMIT, LOOK_YAW_LIMIT)
+	_camera.rotation.x = clampf(_camera.rotation.x - scaled.y, -1.40, 1.40)
+
+
+func guide_view(yaw: float, pitch: float, delta: float) -> void:
+	var weight := 1.0 - exp(-5.0 * delta)
+	_head.rotation.y = lerpf(_head.rotation.y, clampf(yaw, -LOOK_YAW_LIMIT, LOOK_YAW_LIMIT), weight)
+	_camera.rotation.x = lerpf(_camera.rotation.x, pitch, weight)
+
+
+func focus_on_display(speedometer: bool, delta: float) -> void:
+	var face := _speedometer.surface if speedometer else _route_display.surface
+	var target := face.to_global(face.get_aabb().get_center())
+	var direction := _body.to_local(target) - _head.position
+	guide_view(atan2(-direction.x, -direction.z), atan2(direction.y, Vector2(direction.x, direction.z).length()), delta)
+
+
+func next_lateral(lane: int, parked: bool, delta: float) -> float:
+	var target_x := Road.PARKING_X if parked else Road.lane_center(lane)
+	var elapsed := _lane_shift_time if target_x == _lane_target else 0.0
+	var start := _lane_start if target_x == _lane_target else _lane_offset
+	return lerpf(start, target_x, smoothstep(0.0, LANE_SHIFT_SECONDS, elapsed + delta))
 
 
 func place(frame: Transform3D, lane: int, parked: bool, delta: float) -> void:
 	var target_x := Road.PARKING_X if parked else Road.lane_center(lane)
-	_lane_offset = move_toward(_lane_offset, target_x, 19.0 * delta)
+	if target_x != _lane_target:
+		_lane_start = _lane_offset
+		_lane_shift_time = 0.0
+		_lane_target = target_x
+	_lane_offset = next_lateral(lane, parked, delta)
+	_lane_shift_time = minf(LANE_SHIFT_SECONDS, _lane_shift_time + delta)
 	transform = frame.translated_local(Vector3(_lane_offset, 0, 0))
+
+
+static func has_merge_clearance(gap: float, projected_gap: float, obstacle_half_length: float) -> bool:
+	var front_clearance := FRONT_LENGTH + obstacle_half_length + MERGE_BUFFER
+	var rear_clearance := REAR_LENGTH + obstacle_half_length + MERGE_BUFFER
+	return minf(gap, projected_gap) >= front_clearance or maxf(gap, projected_gap) <= -rear_clearance
+
+
+func update_pitch(acceleration: float, delta: float) -> void:
+	var target := deg_to_rad(clampf(acceleration * 0.49, -4.5, 1.5))
+	_engine_pitch = lerpf(_engine_pitch, target, 1.0 - exp(-8.0 * delta))
+
+
+func set_service_door(active: bool) -> void:
+	_door_open = active
 
 
 func set_passengers(count: int) -> void:
@@ -44,39 +129,108 @@ func set_passengers(count: int) -> void:
 		_occupants[index].visible = index < count
 
 
+func set_horn_pose(active: bool) -> void:
+	_horn_held = active
+	_update_driver_pose()
+
+
+func toggle_high_beam() -> bool:
+	return headlights.toggle_high_beam()
+
+
+func play_horn_reply(duration: float) -> void:
+	_horn_reply_remaining = duration
+	_update_driver_pose()
+
+
+func _process(delta: float) -> void:
+	_motion_time += delta
+	_body.position.y = sin(_motion_time * 39.0) * 0.0035 * engine_vibration
+	_body.rotation.x = _engine_pitch + sin(_motion_time * 35.0) * 0.0015 * engine_vibration
+	_body.rotation.z = cos(_motion_time * 31.0) * 0.0018 * engine_vibration
+	_camera.h_offset = sin(_motion_time * 25.0) * 0.008 * _shake_strength
+	_camera.v_offset = (sin(_motion_time * 34.0) + 0.3 * cos(_motion_time * 47.0)) * 0.010 * _shake_strength
+	_camera.rotation.z = sin(_motion_time * 22.0) * 0.003 * _shake_strength
+	_door.rotation.y = move_toward(_door.rotation.y, 1.58 if _door_open else 0.0, delta * 8.0)
+	if _horn_reply_remaining > 0.0:
+		_horn_reply_remaining = maxf(0.0, _horn_reply_remaining - delta)
+		if _horn_reply_remaining == 0.0:
+			_update_driver_pose()
+
+
+func _update_driver_pose() -> void:
+	var honking := _horn_held or _horn_reply_remaining > 0.0
+	_driver.visible = not honking
+	_driver_honking.visible = honking
+
+
+func configure_route(stop_names: PackedStringArray, stop_distances: PackedFloat32Array, finish_distance: float) -> void:
+	_route_display.configure_route(stop_names, stop_distances, finish_distance)
+
+
+func power_display(speedometer: bool) -> void:
+	var display := _speedometer if speedometer else _route_display
+	display.power_on()
+
+
+func update_displays(speed: float, progress: float, stop_index: int, status: String) -> void:
+	_shake_strength = smoothstep(0.0, 24.0, speed) * camera_shake
+	_speedometer.update_speed(speed)
+	_route_display.update_position(progress, stop_index, status)
+
+
 func _build_interior() -> void:
-	var trim := Blocks.material(Color("273a40"))
-	var dark_trim := Blocks.material(Color("18262a"))
-	var body := Blocks.material(Color("c6894d"))
-	var bench := Blocks.material(Color("405f60"))
-	_interior("Dashboard", Vector3(2.48, 0.26, 0.68), Vector3(0, 1.30, -1.37), trim)
-	_interior("Footwell", Vector3(2.44, 0.82, 0.64), Vector3(0, 0.91, -1.34), dark_trim)
-	_interior("Roof", Vector3(2.47, 0.13, 5.11), Vector3(0, 2.67, 1.65), dark_trim)
-	_interior("Floor", Vector3(2.38, 0.13, 5.25), Vector3(0, 0.52, 1.51), dark_trim)
-	for side: int in [-1, 1]:
-		_interior("WindshieldPillar", Vector3(0.075, 1.24, 0.085), Vector3(1.19 * side, 2.04, -0.56), body)
-		_interior("FrontDoor", Vector3(0.13, 0.91, 0.60), Vector3(1.19 * side, 0.98, -0.39), body)
-		_interior("SideRail", Vector3(0.12, 0.25, 4.65), Vector3(1.19 * side, 1.00, 1.80), body)
-		_interior("RearPillar", Vector3(0.12, 1.66, 0.12), Vector3(1.19 * side, 1.82, 3.99), body)
-	var wheel := TorusMesh.new()
-	wheel.inner_radius = 0.235
-	wheel.outer_radius = 0.295
-	wheel.rings = 24
-	wheel.ring_segments = 12
-	var steering := MeshInstance3D.new()
-	steering.name = "SteeringWheel"
-	steering.mesh = wheel
-	steering.material_override = dark_trim
-	steering.position = Vector3(-0.34, 1.40, -0.76)
-	steering.rotation_degrees.x = 72.0
-	steering.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(steering)
-	_interior("SteeringSpoke", Vector3(0.49, 0.065, 0.052), Vector3(-0.34, 1.40, -0.76), trim)
-	_interior("SteeringColumn", Vector3(0.13, 0.13, 0.33), Vector3(-0.34, 1.40, -0.92), dark_trim)
-	_build_seats(bench)
+	# All cabin pieces share the same origin in the source files.
+	var assembly := Node3D.new()
+	assembly.name = "ImportedCab"
+	_body.add_child(assembly)
+	assembly.rotation.y = ModelParts.FORWARD_ROTATION
+	assembly.scale = Vector3.ONE * MODEL_SCALE
+	var body_mesh := _cabin_mesh(_mount(assembly, BUS))
+	var palette: Array[Color] = [
+		Color("343d40"), Color("d4a669"), Color("a6917a"), Color("596865"), Color("635052"),
+	]
+	for index in body_mesh.mesh.get_surface_count():
+		ModelParts.paint(body_mesh, index, palette[index % palette.size()])
+	_body.add_child(headlights)
+	var bounds := (_body.global_transform.affine_inverse() * body_mesh.global_transform) * body_mesh.get_aabb()
+	headlights.setup(bounds, true)
+	_door.name = "ServiceDoor"
+	_door.position = DOOR_HINGE
+	_body.add_child(_door)
+	var door_model := _mount(_door, DOOR)
+	door_model.position = -DOOR_HINGE
+	door_model.rotation.y = ModelParts.FORWARD_ROTATION
+	door_model.scale = Vector3.ONE * MODEL_SCALE
+	_cabin_mesh(door_model)
+	var mirrors := ModelParts.paint(_cabin_mesh(_mount(assembly, MIRRORS)), 0, Color("adbfc3"))
+	mirrors.metallic = 0.65
+	mirrors.roughness = 0.3
+	_driver = _mount(assembly, DRIVER)
+	_driver_honking = _mount(assembly, DRIVER_HONKING)
+	for driver in [_driver, _driver_honking]:
+		ModelParts.paint(_cabin_mesh(driver), 0, Color("697f6d"))
+	set_horn_pose(false)
+	_route_display = CabDisplay.new()
+	_route_display.bind(_mount(assembly, MAP), false)
+	_speedometer = CabDisplay.new()
+	_speedometer.bind(_mount(assembly, SPEEDOMETER), true)
+	_build_passengers()
 
 
-func _build_seats(bench: Material) -> void:
+func _mount(parent: Node3D, source: PackedScene) -> Node3D:
+	var part := source.instantiate() as Node3D
+	parent.add_child(part)
+	return part
+
+
+func _cabin_mesh(part: Node3D) -> MeshInstance3D:
+	var mesh := part.find_children("*", "MeshInstance3D", true, false)[0] as MeshInstance3D
+	mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return mesh
+
+
+func _build_passengers() -> void:
 	var passenger_colors: Array[StandardMaterial3D] = [
 		Blocks.material(Color("e9b46b")),
 		Blocks.material(Color("7fb1ab")),
@@ -84,19 +238,12 @@ func _build_seats(bench: Material) -> void:
 		Blocks.material(Color("aaa9c8")),
 		Blocks.material(Color("a6ae72")),
 	]
-	var seat_x: Array[float] = [-0.90, -0.49, 0.49, 0.90]
+	var seat_x: Array[float] = [-0.82, -0.48, 0.48, 0.82]
 	for row in SEAT_ROWS:
-		var z := 0.96 + row * 0.62
-		for side: int in [-1, 1]:
-			_interior("Seat", Vector3(0.82, 0.23, 0.47), Vector3(side * 0.69, 0.76, z), bench)
 		for column in SEATS_PER_ROW:
 			var color := passenger_colors[_occupants.size() % passenger_colors.size()]
-			var occupant := _interior("Passenger", Vector3(0.34, 0.76, 0.35), Vector3(seat_x[column], 1.24, z), color)
+			var center := Vector3(seat_x[column], 1.37, -0.72 + row * 0.61)
+			var occupant := Blocks.box(_body, "Passenger", Vector3(0.31, 0.66, 0.32), center, color)
+			occupant.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			occupant.hide()
 			_occupants.append(occupant)
-
-
-func _interior(part_name: String, size: Vector3, center: Vector3, surface: Material) -> MeshInstance3D:
-	var part := Blocks.box(self, part_name, size, center, surface)
-	part.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	return part

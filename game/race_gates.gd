@@ -11,6 +11,8 @@ class SignalHead extends Node3D:
 
 
 var _intro: Node3D
+var _starting_lights: Node3D
+var _starting_lamps: Array[MeshInstance3D] = []
 var _lit: Array[StandardMaterial3D] = []
 var _unlit := Blocks.material(Color("344549"))
 var _frame := Blocks.material(Color("243b43"))
@@ -24,15 +26,35 @@ func _ready() -> void:
 		surface.emission = color
 		surface.emission_energy_multiplier = 0.6
 		_lit.append(surface)
-	_intro = create_signal(Transform3D(Basis.IDENTITY, Vector3(0, 0, -3.6)))
+	_intro = create_signal(Transform3D.IDENTITY, Road.lane_center(Road.RIGHT_LANE))
 	_intro.name = "StartSignal"
+	_build_starting_lights()
 
 
-func show_light(light: Light) -> void:
-	set_signal(_intro, light)
+func show_starting_count(count: int) -> void:
+	_intro.hide()
+	_starting_lights.show()
+	for index in _starting_lamps.size():
+		_starting_lamps[index].material_override = _lit[Light.RED] if count > 0 and index < 6 - count else _unlit
 
 
-func create_signal(at: Transform3D) -> Node3D:
+func _build_starting_lights() -> void:
+	_starting_lights = Node3D.new()
+	_starting_lights.name = "StartingLights"
+	add_child(_starting_lights)
+	var stripe := Blocks.material(Color("ede8cc"))
+	Blocks.box(_starting_lights, "StopLine", Vector3(Road.LANE_WIDTH * 4, 0.02, 0.43), Vector3(0, 0.018, 0), stripe)
+	for side: int in [-1, 1]:
+		Blocks.box(_starting_lights, "Post", Vector3(0.18, 5.2, 0.18), Vector3(side * 8.76, 2.67, -11.0), _frame)
+	Blocks.box(_starting_lights, "Arm", Vector3(17.7, 0.15, 0.20), Vector3(0, 5.2, -11.0), _frame)
+	var center_x := Road.lane_center(Road.RIGHT_LANE - 1) + Road.LANE_WIDTH * 0.5
+	Blocks.box(_starting_lights, "Housing", Vector3(5.5, 0.9, 0.28), Vector3(center_x, 4.65, -11.0), _frame)
+	for index in range(5):
+		_starting_lamps.append(Blocks.box(_starting_lights, "Lamp", Vector3(0.66, 0.63, 0.09), Vector3(center_x - 2.0 + index, 4.65, -10.84), _unlit))
+	_starting_lights.hide()
+
+
+func create_signal(at: Transform3D, head_x: float = 0.55) -> Node3D:
 	var gate := SignalHead.new()
 	gate.name = "RouteSignal"
 	gate.transform = at
@@ -40,10 +62,10 @@ func create_signal(at: Transform3D) -> Node3D:
 	var stripe := Blocks.material(Color("ede8cc"))
 	Blocks.box(gate, "StopLine", Vector3(Road.LANE_WIDTH * 4, 0.02, 0.43), Vector3(0, 0.018, 0), stripe)
 	Blocks.box(gate, "SignalPost", Vector3(0.18, 5.14, 0.18), Vector3(8.76, 2.67, -8.2), _frame)
-	Blocks.box(gate, "SignalArm", Vector3(8.4, 0.15, 0.20), Vector3(4.59, 5.15, -8.2), _frame)
-	Blocks.box(gate, "SignalHousing", Vector3(0.70, 1.57, 0.22), Vector3(0.55, 4.43, -8.2), _frame)
+	Blocks.box(gate, "SignalArm", Vector3(8.76 - head_x + 0.25, 0.15, 0.20), Vector3((8.76 + head_x) * 0.5, 5.15, -8.2), _frame)
+	Blocks.box(gate, "SignalHousing", Vector3(0.70, 1.57, 0.22), Vector3(head_x, 4.43, -8.2), _frame)
 	for index in _lit.size():
-		var center := Vector3(0.55, 4.92 - index * 0.48, -8.06)
+		var center := Vector3(head_x, 4.92 - index * 0.48, -8.06)
 		gate.lamps.append(Blocks.box(gate, "Lamp", Vector3(0.42, 0.40, 0.09), center, _unlit))
 	set_signal(gate, Light.RED)
 	return gate

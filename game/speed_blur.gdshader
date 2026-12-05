@@ -3,6 +3,7 @@ render_mode unshaded;
 
 uniform sampler2D scene_color : hint_screen_texture, repeat_disable, filter_nearest;
 uniform float strength : hint_range(0.0, 1.0) = 0.0;
+const float GRID_HEIGHT = 720.0;
 
 float bayer_cell(vec2 pixel) {
 	vec2 parity = mod(pixel, 2.0);
@@ -10,7 +11,7 @@ float bayer_cell(vec2 pixel) {
 }
 
 void fragment() {
-	vec2 grid = vec2(round(180.0 * SCREEN_PIXEL_SIZE.y / SCREEN_PIXEL_SIZE.x), 180.0);
+	vec2 grid = vec2(round(GRID_HEIGHT * SCREEN_PIXEL_SIZE.y / SCREEN_PIXEL_SIZE.x), GRID_HEIGHT);
 	vec2 pixel = floor(SCREEN_UV * grid);
 	vec2 uv = (pixel + 0.5) / grid;
 	vec3 color = textureLod(scene_color, uv, 0.0).rgb;

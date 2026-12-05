@@ -13,15 +13,27 @@ const BUILD_AHEAD := 96.0
 const SECTION_LENGTH := 24.0
 const TURN_LENGTH := 42.0
 const TURN_RADIUS := TURN_LENGTH / (PI * 0.5)
+const STOP_STRAIGHT_BEFORE := 56.0
+const STOP_STRAIGHT_AFTER := 22.0
+const JUNCTION_STRAIGHT_BEFORE := 46.0
+const JUNCTION_STRAIGHT_AFTER := 24.0
+const SWEEP_LENGTH := 108.0
+const SWEEP_GAP := 12.0
+const SWEEP_RADIUS := 55.0
 
 class Bend:
 	var start: float
+	var length: float
+	var radius: float
 	var direction: float
 	var entrance: Transform3D
 	var exit: Transform3D
 
 var _events: CourseEvents
+var _stops := PackedFloat32Array()
+var _finish := 0.0
 var _turns: Array[Bend] = []
+var _sweep_direction := 1.0
 var _sections: Dictionary[int, Node3D] = {}
 
 var _asphalt := Blocks.material(Color("41434a"))
@@ -50,8 +62,10 @@ func _ready() -> void:
 	_paint.cull_mode = BaseMaterial3D.CULL_DISABLED
 
 
-func configure(events: CourseEvents) -> void:
+func configure(events: CourseEvents, stops: PackedFloat32Array, finish: float) -> void:
 	_events = events
+	_stops = stops
+	_finish = finish
 	_rebuild_bends()
 
 
@@ -72,18 +86,20 @@ func sample(progress: float, lateral: float = 0.0) -> Transform3D:
 	for bend in _turns:
 		if progress < bend.start:
 			break
-		if progress < bend.start + TURN_LENGTH:
+		if progress < bend.start + bend.length:
 			return _bend_frame(bend, progress - bend.start).translated_local(Vector3(lateral, 0, 0))
 		frame = bend.exit
-		previous_end = bend.start + TURN_LENGTH
+		previous_end = bend.start + bend.length
 	return frame.translated_local(Vector3(lateral, 0, previous_end - progress))
 
 
-func locks_lanes(progress: float) -> bool:
+func lane_distance_scale(progress: float, lateral: float) -> float:
 	for bend in _turns:
-		if progress >= bend.start and progress < bend.start + TURN_LENGTH:
-			return true
-	return false
+		if progress < bend.start:
+			break
+		if progress < bend.start + bend.length:
+			return 1.0 + lateral * bend.direction / bend.radius
+	return 1.0
 
 
 func follow(progress: float) -> void:
@@ -101,20 +117,52 @@ func follow(progress: float) -> void:
 
 func _rebuild_bends() -> void:
 	_turns.clear()
-	for encounter in _events.encounters:
-		if encounter.kind != CourseEvents.Kind.TURN_LEFT and encounter.kind != CourseEvents.Kind.TURN_RIGHT:
-			continue
-		var bend := Bend.new()
-		bend.start = encounter.distance - TURN_LENGTH * 0.5
-		bend.direction = 1.0 if encounter.kind == CourseEvents.Kind.TURN_LEFT else -1.0
-		bend.entrance = sample(bend.start)
-		bend.exit = _bend_frame(bend, TURN_LENGTH)
-		_turns.append(bend)
+	_sweep_direction = 1.0
+	var from := 48.0
+	for leg in range(_stops.size() + 1):
+		var to := _stops[leg] if leg < _stops.size() else _finish
+		var end := to - STOP_STRAIGHT_BEFORE
+		var encounter := _events.for_leg(leg)
+		if encounter != null and (encounter.is_signal() or encounter.kind in [
+			CourseEvents.Kind.TURN_LEFT, CourseEvents.Kind.TURN_RIGHT, CourseEvents.Kind.DRIFT,
+		]):
+			_add_sweeps(from, minf(end, encounter.distance - JUNCTION_STRAIGHT_BEFORE))
+			if encounter.kind in [CourseEvents.Kind.TURN_LEFT, CourseEvents.Kind.TURN_RIGHT]:
+				var direction := 1.0 if encounter.kind == CourseEvents.Kind.TURN_LEFT else -1.0
+				_add_bend(encounter.distance - TURN_LENGTH * 0.5, TURN_LENGTH, TURN_RADIUS, direction)
+			from = maxf(from, encounter.distance + JUNCTION_STRAIGHT_AFTER)
+		_add_sweeps(from, end)
+		from = to + STOP_STRAIGHT_AFTER
+
+
+func _add_sweeps(from: float, to: float) -> void:
+	var region := to - from
+	if region < 50.0:
+		return
+	var count := maxi(1, roundi(region / SWEEP_LENGTH))
+	var cell := region / count
+	var arc := minf(45.0, (cell - 2.0 * SWEEP_GAP) * 0.5)
+	for index in count:
+		var start := from + cell * index + (cell - 2.0 * arc) * 0.5 - SWEEP_GAP * 0.5
+		_add_bend(start, arc, SWEEP_RADIUS, _sweep_direction)
+		_add_bend(start + arc + SWEEP_GAP, arc, SWEEP_RADIUS, -_sweep_direction)
+		_sweep_direction = -_sweep_direction
+
+
+func _add_bend(start: float, length: float, radius: float, direction: float) -> void:
+	var bend := Bend.new()
+	bend.start = start
+	bend.length = length
+	bend.radius = radius
+	bend.direction = direction
+	bend.entrance = sample(start)
+	bend.exit = _bend_frame(bend, length)
+	_turns.append(bend)
 
 
 func _bend_frame(bend: Bend, distance: float) -> Transform3D:
-	var arc := distance / TURN_RADIUS
-	var local_point := Vector3(-bend.direction * TURN_RADIUS * (1.0 - cos(arc)), 0, -TURN_RADIUS * sin(arc))
+	var arc := distance / bend.radius
+	var local_point := Vector3(-bend.direction * bend.radius * (1.0 - cos(arc)), 0, -bend.radius * sin(arc))
 	return bend.entrance * Transform3D(Basis(Vector3.UP, bend.direction * arc), local_point)
 
 
@@ -133,7 +181,7 @@ func _build_section(index: int) -> Node3D:
 	for block in range(2):
 		var distance := chunk_start + 6.0 + block * 12.0
 		for side: int in [-1, 1]:
-			if not locks_lanes(distance) and (side == 1 or not _near_branch(distance, 13.0)):
+			if absf(lane_distance_scale(distance, side) - 1.0) < 0.025 and (side == 1 or not _near_branch(distance, 13.0)):
 				var height := rng.randf_range(4.5, 14.0)
 				var size := Vector3(rng.randf_range(6.5, 10.0), height, rng.randf_range(7.5, 10.6))
 				_prop(section, "Block", distance, side * rng.randf_range(18.5, 22.0), height * 0.5 - 0.12, size, _facades[rng.randi_range(0, _facades.size() - 1)])
