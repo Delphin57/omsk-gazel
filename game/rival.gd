@@ -63,8 +63,8 @@ func _ready() -> void:
 		var hull := mesh.get_aabb().get_longest_axis_size() > 0.04
 		ModelParts.paint(mesh, 0, Color("945abb") if hull else Color("292b30"))
 	var bounds := ModelParts.model_bounds(model)
-	half_length = bounds.size.z * 0.5
-	half_width = bounds.size.x * 0.5
+	half_length = bounds.size.z * 0.5 - 0.10
+	half_width = bounds.size.x * 0.5 - 0.08
 	var headlights := VehicleLights.new()
 	_headlights = headlights
 	model.add_child(headlights)

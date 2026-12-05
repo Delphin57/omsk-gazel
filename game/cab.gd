@@ -7,20 +7,21 @@ const ModelParts = preload("res://game/model_parts.gd")
 const CabDisplay = preload("res://game/cab_display.gd")
 const CabMirrors = preload("res://game/cab_mirrors.gd")
 const VehicleLights = preload("res://game/vehicle_lights.gd")
-const BUS = preload("res://new_models/gg_marchirutka (2).fbx")
+const BUS = preload("res://new_models/models2/gg_marsh1.fbx")
 const DOOR = preload("res://new_models/gg_marchirutka_dver (2).fbx")
 const MAP = preload("res://new_models/gg_marchirutka_karta (2).fbx")
 const SPEEDOMETER = preload("res://new_models/gg_marchirutka_speed (2).fbx")
-const MIRRORS = preload("res://new_models/gg_marchirutka_zerkala (2).fbx")
+const MIRRORS = preload("res://new_models/models2/gg_marsh_zerkal1.fbx")
 const DRIVER = preload("res://new_models/derjica_za_rul (2).fbx")
 const DRIVER_HONKING = preload("res://new_models/derjica_za_rul_biiib (2).fbx")
 
 const MODEL_SCALE := 0.9
-const FRONT_LENGTH := 3.23
-const REAR_LENGTH := 2.49
-const HALF_WIDTH := 1.21
-const LANE_SHIFT_SECONDS := 0.82
-const MERGE_BUFFER := 1.5
+const FRONT_LENGTH := 3.07
+const REAR_LENGTH := 2.37
+const HALF_WIDTH := 1.10
+const LANE_SHIFT_SECONDS := 0.68
+const FINALE_LANE_SHIFT_SECONDS := 0.52
+const MERGE_BUFFER := 1.15
 const DOOR_HINGE := Vector3(0.96, 1.36, -1.68)
 const DOOR_STEP := Vector3(1.02, 1.02, -1.35)
 const DOOR_INSIDE := Vector3(0.56, 1.18, -1.35)
@@ -37,6 +38,7 @@ const SEATS_PER_ROW := 4
 const CAPACITY := SEAT_ROWS * SEATS_PER_ROW
 
 var _head := Node3D.new()
+var lane_shift_seconds := LANE_SHIFT_SECONDS
 var _body := Node3D.new()
 var _sway := Node3D.new()
 var _camera := Camera3D.new()
@@ -125,7 +127,7 @@ func next_lateral(lane: int, parked: bool, delta: float) -> float:
 	var target_x := Road.PARKING_X if parked else Road.lane_center(lane)
 	var elapsed := _lane_shift_time if target_x == _lane_target else 0.0
 	var start := _lane_start if target_x == _lane_target else _lane_offset
-	return lerpf(start, target_x, smoothstep(0.0, LANE_SHIFT_SECONDS, elapsed + delta))
+	return lerpf(start, target_x, smoothstep(0.0, lane_shift_seconds, elapsed + delta))
 
 
 func place(frame: Transform3D, lane: int, parked: bool, delta: float) -> void:
@@ -135,7 +137,7 @@ func place(frame: Transform3D, lane: int, parked: bool, delta: float) -> void:
 		_lane_shift_time = 0.0
 		_lane_target = target_x
 	_lane_offset = next_lateral(lane, parked, delta)
-	_lane_shift_time = minf(LANE_SHIFT_SECONDS, _lane_shift_time + delta)
+	_lane_shift_time = minf(lane_shift_seconds, _lane_shift_time + delta)
 	transform = frame.translated_local(Vector3(_lane_offset, 0, 0))
 
 

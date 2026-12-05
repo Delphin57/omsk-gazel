@@ -223,7 +223,7 @@ func _advance_finish(delta: float) -> void:
 	var roll_time := minf(delta, FINISH_FADE_SECONDS - _finish_fade_elapsed)
 	if roll_time > 0.0:
 		progress += speed * roll_time
-		_scatter_from_player(progress)
+		_scatter_from_player(progress, cab._lane_offset)
 		_place_player(false, roll_time)
 		cab.update_pitch(0.0, roll_time)
 		_finish_fade_elapsed += roll_time
@@ -281,8 +281,11 @@ func _advance_drive(delta: float) -> void:
 	var final_leg := stop_index >= _stop_distances.size()
 	var marker := _finish_distance if final_leg else _stop_distances[stop_index]
 	var signal_event := _red_signal(stop_index)
+	var finale_approach := signal_event != null and signal_event.kind == CourseEvents.Kind.FINALE
+	if finale_approach:
+		traffic.prepare_finale_approach(signal_event.distance, mini(lane, Road.RIGHT_LANE), _meeting_lane())
 	var bay_end := road.bus_bay_end(progress)
-	var return_at := maxf(18.0, speed * (Cab.LANE_SHIFT_SECONDS + 0.25))
+	var return_at := maxf(18.0, speed * (cab.lane_shift_seconds + 0.25))
 	if lane == Road.BUS_LANE and (not is_finite(bay_end) or bay_end - progress <= return_at):
 		lane = Road.RIGHT_LANE
 	var stop_at_marker := not final_leg and lane == Road.BUS_LANE
@@ -308,19 +311,27 @@ func _advance_drive(delta: float) -> void:
 		var gap_after_step := maxf(0.0, braking_point - progress - projected_step)
 		var approach_speed := sqrt(2.0 * APPROACH_BRAKE * gap_after_step)
 		speed = minf(speed, maxf(approach_speed, previous_speed - APPROACH_BRAKE * delta))
-	var next_progress := progress + (previous_speed + speed) * 0.5 * delta
+	if finale_approach:
+		var traffic_speed := traffic.finale_follow_speed(progress, cab._lane_offset)
+		speed = minf(speed, maxf(traffic_speed, previous_speed - APPROACH_BRAKE * delta))
 	var traffic_limit := sequence.late.player_limit()
 	traffic_limit = minf(traffic_limit, blocker_limit)
 	if leaving_bay:
 		traffic_limit = minf(traffic_limit, bay_end)
 	if not sequence.platform_pass.is_fading_or_hidden() and rival.progress >= progress and _rival_overlaps_laterally(cab._lane_offset, rival.lateral, rival.drift_yaw):
 		var clearance := _rival_longitudinal_clearance(true, cab._lane_offset, rival.lateral, rival.drift_yaw)
+		if finale_approach:
+			clearance += Traffic.FINALE_CONTACT_BUFFER
+			var room := rival.progress - progress - clearance - 2.0
+			var rival_pace := maxf(0.0, rival.current_speed() + room * 0.85)
+			speed = minf(speed, maxf(rival_pace, previous_speed - APPROACH_BRAKE * delta))
 		traffic_limit = minf(traffic_limit, rival.progress - clearance)
+	var next_progress := progress + (previous_speed + speed) * 0.5 * delta
 	if next_progress > progress:
 		var contact_progress := minf(next_progress, maxf(progress, traffic_limit))
 		if sequence.late.final_time >= 0.0:
-			_scatter_from_player(contact_progress)
-		else:
+			_scatter_from_player(contact_progress, cab._lane_offset)
+		elif not finale_approach:
 			var impact := traffic.push_from_behind(contact_progress, cab._lane_offset, speed)
 			if impact > 0.0:
 				_vehicle_impact(impact)
@@ -336,7 +347,7 @@ func _advance_drive(delta: float) -> void:
 			return
 		var distance := signal_event.distance - next_progress
 		var queued := distance <= SIGNAL_TRAFFIC_DISTANCE and next_progress >= traffic_limit - 0.1
-		if _signal_wait > 0.0 or speed < 1.0 and (distance <= SIGNAL_QUEUE_DISTANCE or queued):
+		if not finale_approach and (_signal_wait > 0.0 or speed < 1.0 and (distance <= SIGNAL_QUEUE_DISTANCE or queued)):
 			_wait_for_green(signal_event, delta)
 	if braking_point == marker and next_progress >= marker - 0.025:
 		next_progress = marker
@@ -359,12 +370,11 @@ func _advance_drive(delta: float) -> void:
 		_miss_stop()
 
 
-func _scatter_from_player(at: float) -> void:
+func _scatter_from_player(at: float, lateral: float, rear_length: float = 0.0) -> void:
 	if sequence.late.final_time < 0.0:
 		return
-	if traffic.scatter_in_path(at, cab._lane_offset, Cab.FRONT_LENGTH, Cab.HALF_WIDTH, cab) > 0:
+	if traffic.scatter_in_path(at, lateral, Cab.FRONT_LENGTH, Cab.HALF_WIDTH, cab, rear_length) > 0:
 		_vehicle_impact(0.72)
-		speed_view.surge(0.56, 0.4)
 
 
 func _vehicle_impact(strength: float) -> void:
@@ -446,14 +456,20 @@ func _advance_rival(delta: float) -> void:
 func _place_player(parked: bool, delta: float) -> void:
 	var next_lateral := cab.next_lateral(lane, parked, delta)
 	var blocked := not sequence.platform_pass.is_fading_or_hidden() and _rival_contact(next_lateral, rival.progress, rival.lateral, rival.drift_yaw)
+	if blocked and (traffic.is_finale_approach(progress) or sequence.late.final_time >= 0.0):
+		blocked = absf(next_lateral - rival.lateral) <= absf(cab._lane_offset - rival.lateral)
 	blocked = blocked or sequence.blocker.blocks_player_merge(progress, cab._lane_offset, next_lateral)
 	if not parked and not blocked:
-		var contact := traffic.push_side(progress, cab._lane_offset, next_lateral, speed)
-		blocked = contact != Traffic.SideContact.CLEAR
-		if contact == Traffic.SideContact.PUSH:
-			_vehicle_impact(0.38)
-		if not blocked:
-			traffic.check_player_cut_in(progress, cab._lane_offset, next_lateral, speed)
+		if sequence.late.final_time >= 0.0:
+			if not is_equal_approx(cab._lane_offset, next_lateral):
+				_scatter_from_player(progress, next_lateral, Cab.REAR_LENGTH)
+		else:
+			var contact := traffic.push_side(progress, cab._lane_offset, next_lateral, speed)
+			blocked = contact != Traffic.SideContact.CLEAR
+			if contact == Traffic.SideContact.PUSH:
+				_vehicle_impact(0.38)
+			if not blocked:
+				traffic.check_player_cut_in(progress, cab._lane_offset, next_lateral, speed)
 	cab.place(road.sample(progress), lane, parked, 0.0 if blocked else delta)
 
 
@@ -462,6 +478,8 @@ func _place_rival(delta: float) -> void:
 	var free_of_traffic := sequence.late.final_time >= 0.0 or traffic.can_merge(rival.progress, next_lateral, rival.lateral)
 	free_of_traffic = free_of_traffic and not sequence.blocker.blocks_rival_merge(rival.progress, rival.lateral, next_lateral)
 	var clear_of_player := not _rival_contact(cab._lane_offset, rival.progress, next_lateral, 0.0)
+	if not clear_of_player and (traffic.is_finale_approach(progress) or sequence.late.final_time >= 0.0):
+		clear_of_player = absf(next_lateral - cab._lane_offset) > absf(rival.lateral - cab._lane_offset)
 	rival.place_on_road(road, delta if free_of_traffic and clear_of_player else 0.0)
 
 
@@ -585,21 +603,22 @@ func _change_lane(direction: int) -> void:
 	if signal_event != null and signal_event.distance - progress <= SIGNAL_LANE_LOCK_DISTANCE:
 		return
 	var bay_end := road.bus_bay_end(progress)
-	var rightmost := Road.BUS_LANE if bay_end - progress > maxf(18.0, speed * (Cab.LANE_SHIFT_SECONDS + 0.25)) else Road.RIGHT_LANE
+	var duration := cab.lane_shift_seconds
+	var rightmost := Road.BUS_LANE if bay_end - progress > maxf(18.0, speed * (duration + 0.25)) else Road.RIGHT_LANE
 	var next_lane := clampi(lane + direction, 0, rightmost)
 	var cancel_entry := lane == Road.BUS_LANE and direction < 0
-	if next_lane == lane or not cancel_entry and absf(cab._lane_offset - Road.lane_center(lane)) > 0.05:
+	var finale := sequence.late.final_time >= 0.0
+	if next_lane == lane or not finale and not cancel_entry and absf(cab._lane_offset - Road.lane_center(lane)) > 0.05:
 		return
 	if cancel_entry and absf(cab._lane_offset - Road.lane_center(Road.RIGHT_LANE)) < 0.30:
 		lane = next_lane
 		return
 	var target_x := Road.lane_center(next_lane)
-	var duration := Cab.LANE_SHIFT_SECONDS
-	if not traffic.lane_clear_for_player(next_lane, progress, speed, duration) and not traffic.can_sideswipe(next_lane, progress, speed) and not traffic.can_cut_in(next_lane, progress, speed):
+	if not finale and not traffic.lane_clear_for_player(next_lane, progress, speed, duration) and not traffic.can_sideswipe(next_lane, progress, speed) and not traffic.can_cut_in(next_lane, progress, speed):
 		return
 	var rival_left := minf(rival.lateral, rival.next_lateral(duration))
 	var rival_right := maxf(rival.lateral, rival.next_lateral(duration))
-	var clearance := Traffic.RIVAL_LATERAL_CLEARANCE
+	var clearance := Cab.HALF_WIDTH + rival.half_width + RIVAL_CONTACT_MARGIN
 	if not sequence.platform_pass.is_fading_or_hidden() and target_x >= rival_left - clearance and target_x <= rival_right + clearance:
 		var gap := rival.progress - progress
 		var projected_gap := gap + (rival.current_speed() - speed) * duration
@@ -699,7 +718,8 @@ func _red_signal(leg: int) -> CourseEvents.Encounter:
 
 
 func _meeting_lane() -> int:
-	return mini(lane - 1, Road.RIGHT_LANE) if lane > 0 else 1
+	var main_lane := mini(lane, Road.RIGHT_LANE)
+	return main_lane - 1 if main_lane > 0 else 1
 
 
 func _wait_for_green(encounter: CourseEvents.Encounter, delta: float) -> void:
@@ -736,7 +756,6 @@ func _advance_rematch_countdown(encounter: CourseEvents.Encounter, before: float
 		dashboard.set_race_clock_visible(false)
 		if finale:
 			dashboard.show_intro_card("ПОСЛЕДНИЙ РЫВОК")
-			traffic.stage_finale(road, progress)
 		else:
 			dashboard.show_intro_prompt("ПОВТОРНЫЙ СТАРТ    [W] ГАЗ    [ПРОБЕЛ] СИГНАЛ")
 	if finale and _signal_wait < title_seconds:
@@ -763,6 +782,7 @@ func _advance_rematch_countdown(encounter: CourseEvents.Encounter, before: float
 		rival.travel_lane = maxi(0, rival.travel_lane)
 	rival.launch(6.5)
 	if finale:
+		traffic.start_finale()
 		sequence.late.start_finale()
 	else:
 		sequence.restart_at_green()

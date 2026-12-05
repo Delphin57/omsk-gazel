@@ -2,12 +2,14 @@ extends Node
 
 const CAB_LAYER := 1 << 19
 const MIRROR_NAMES := ["LeftMirror", "CenterMirror", "RightMirror"]
+const FEED_HEIGHT := 256
 
 var _body: Node3D
 var _viewports: Array[SubViewport] = []
 var _cameras: Array[Camera3D] = []
 var _mounts: Array[Transform3D] = []
-var _next_feed := 0
+var _pane_vertices: Array[PackedVector3Array] = []
+var _next_feed := -1
 
 
 func bind(body: Node3D, model: Node3D) -> void:
@@ -38,8 +40,13 @@ func bind(body: Node3D, model: Node3D) -> void:
 	var materials: Array[StandardMaterial3D] = []
 	for index in MIRROR_NAMES.size():
 		var bounds := AABB(cab_points[panes[index][0]], Vector3.ZERO)
+		var points := PackedVector3Array()
 		for corner in panes[index]:
-			bounds = bounds.expand(cab_points[corner])
+			var point := cab_points[corner]
+			bounds = bounds.expand(point)
+			if not points.has(point):
+				points.append(point)
+		_pane_vertices.append(points)
 		var pane := SurfaceTool.new()
 		pane.begin(Mesh.PRIMITIVE_TRIANGLES)
 		for corner in panes[index]:
@@ -65,7 +72,7 @@ func _make_feed(index: int, bounds: AABB) -> StandardMaterial3D:
 	var viewport := SubViewport.new()
 	viewport.name = MIRROR_NAMES[index] + "View"
 	var width := Vector2(bounds.size.x, bounds.size.z).length()
-	viewport.size = Vector2i(roundi(100.0 * width / bounds.size.y), 100)
+	viewport.size = Vector2i(roundi(FEED_HEIGHT * width / bounds.size.y), FEED_HEIGHT)
 	viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	add_child(viewport)
 
@@ -89,15 +96,37 @@ func _make_feed(index: int, bounds: AABB) -> StandardMaterial3D:
 	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	material.cull_mode = BaseMaterial3D.CULL_DISABLED
 	material.albedo_texture = viewport.get_texture()
-	material.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR
+	material.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
 	material.texture_repeat = false
 	return material
+
+
+func screen_regions(camera: Camera3D) -> PackedVector4Array:
+	var regions := PackedVector4Array()
+	var size := camera.get_viewport().get_visible_rect().size
+	for pane in _pane_vertices:
+		var low := Vector2.INF
+		var high := -Vector2.INF
+		for vertex in pane:
+			var point := _body.to_global(vertex)
+			if not camera.is_position_behind(point):
+				var pixel := camera.unproject_position(point)
+				low = low.min(pixel)
+				high = high.max(pixel)
+		if not low.is_finite() or not Rect2(low, high - low).intersects(Rect2(Vector2.ZERO, size)):
+			regions.append(Vector4(1, 1, 0, 0))
+			continue
+		low = (low - Vector2.ONE) / size
+		high = (high + Vector2.ONE) / size
+		regions.append(Vector4(low.x, low.y, high.x, high.y))
+	return regions
 
 
 func _process(_delta: float) -> void:
 	if _cameras.is_empty():
 		return
-	var index := _next_feed
+	for index in _cameras.size():
+		if _next_feed < 0 or index == _next_feed:
+			_cameras[index].global_transform = _body.global_transform * _mounts[index]
+			_viewports[index].render_target_update_mode = SubViewport.UPDATE_ONCE
 	_next_feed = (_next_feed + 1) % _cameras.size()
-	_cameras[index].global_transform = _body.global_transform * _mounts[index]
-	_viewports[index].render_target_update_mode = SubViewport.UPDATE_ONCE

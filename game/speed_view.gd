@@ -3,8 +3,10 @@ extends CanvasLayer
 const RetroScreen = preload("res://game/speed_blur.gdshader")
 const SpeedStreaks = preload("res://game/speed_streaks.gd")
 const VisualEffects = preload("res://game/visual_effects.gd")
+const CabMirrors = preload("res://game/cab_mirrors.gd")
 const RESPONSE := 6.0
 const CAMERA_FAR := 82.0
+const EFFECT_SPEED_FRACTION := 0.70
 
 @export var world_environment: WorldEnvironment
 @export var effects: VisualEffects = VisualEffects.new()
@@ -22,15 +24,13 @@ var _target := 0.0
 var _strength := 0.0
 var _streaks := SpeedStreaks.new()
 var _cab: Node3D
-var _scene_intensity := 0.0
-var _surge_left := 0.0
-var _surge_duration := 1.0
-var _surge_power := 0.0
+var _mirrors: CabMirrors
 
 
 func _ready() -> void:
 	_camera = get_viewport().get_camera_3d()
 	_cab = get_node("../Cab")
+	_mirrors = _cab.get_node("RearviewCameras") as CabMirrors
 	_camera.far = CAMERA_FAR
 	_base_fog_end = world_environment.environment.fog_depth_end
 	_material.shader = RetroScreen
@@ -45,35 +45,21 @@ func _ready() -> void:
 
 
 func set_speed_fraction(fraction: float) -> void:
-	_target = pow(clampf(fraction, 0.0, 1.0), 1.35)
-
-
-func set_scene_intensity(intensity: float) -> void:
-	_scene_intensity = clampf(intensity, 0.0, 1.0)
-
-
-func surge(power: float, seconds: float) -> void:
-	_surge_power = clampf(power, 0.0, 1.0)
-	_surge_duration = maxf(seconds, 0.01)
-	_surge_left = _surge_duration
-	_apply_effect(0.0)
+	_target = smoothstep(EFFECT_SPEED_FRACTION, 1.0, fraction)
+	if _target == 0.0:
+		_strength = 0.0
 
 
 func _process(delta: float) -> void:
 	_strength = lerpf(_strength, _target, 1.0 - exp(-RESPONSE * delta))
 	if absf(_strength - _target) < 0.001:
 		_strength = _target
-	_surge_left = maxf(0.0, _surge_left - delta)
 	_apply_effect(delta)
 
 
 func _apply_effect(delta: float) -> void:
-	var pulse := _surge_power * smoothstep(0.0, 0.8, _surge_left / _surge_duration)
-	var visual_strength := maxf(_strength, maxf(_scene_intensity, pulse))
-	var line_strength := maxf(smoothstep(effects.line_threshold, 1.001, _strength) * 0.53, maxf(_scene_intensity * 0.72, pulse))
-	if preview_speed >= 0.0:
-		visual_strength = preview_speed
-		line_strength = smoothstep(effects.line_threshold, 1.001, preview_speed) * 0.53
+	var visual_strength := preview_speed if preview_speed >= 0.0 else _strength
+	var line_strength := smoothstep(effects.line_threshold, 1.001, visual_strength) * 0.53
 	_cab.apply_camera_effects(effects, preview_speed)
 	if preview_impact:
 		preview_impact = false
@@ -81,6 +67,7 @@ func _apply_effect(delta: float) -> void:
 	_camera.fov = lerpf(effects.base_fov, effects.maximum_fov, visual_strength) if effects.dynamic_fov else effects.base_fov
 	world_environment.environment.fog_depth_end = lerpf(_base_fog_end, fog_end_at_speed, visual_strength)
 	_material.set_shader_parameter("strength", visual_strength * effects.motion_blur)
+	_material.set_shader_parameter("mirror_regions", _mirrors.screen_regions(_camera))
 	_material.set_shader_parameter("pixel_height", float(effects.pixel_height) if effects.pixelation else 0.0)
 	_material.set_shader_parameter("color_steps", float(effects.color_levels - 1))
 	_material.set_shader_parameter("posterization", effects.posterization_strength if effects.posterization else 0.0)

@@ -7,6 +7,7 @@ uniform float pixel_height = 480.0;
 uniform float color_steps = 11.0;
 uniform float posterization : hint_range(0.0, 1.0) = 0.9;
 uniform float dithering : hint_range(0.0, 1.0) = 0.3;
+uniform vec4 mirror_regions[3];
 
 float bayer_cell(vec2 pixel) {
 	vec2 parity = mod(pixel, 2.0);
@@ -17,12 +18,17 @@ void fragment() {
 	float height = pixel_height > 0.0 ? pixel_height : 1.0 / SCREEN_PIXEL_SIZE.y;
 	vec2 grid = vec2(round(height * SCREEN_PIXEL_SIZE.y / SCREEN_PIXEL_SIZE.x), height);
 	vec2 pixel = floor(SCREEN_UV * grid);
-	vec2 uv = pixel_height > 0.0 ? (pixel + 0.5) / grid : SCREEN_UV;
+	bool mirror = false;
+	for (int i = 0; i < 3; i++) {
+		vec4 region = mirror_regions[i];
+		mirror = mirror || (all(greaterThanEqual(SCREEN_UV, region.xy)) && all(lessThanEqual(SCREEN_UV, region.zw)));
+	}
+	vec2 uv = pixel_height > 0.0 && !mirror ? (pixel + 0.5) / grid : SCREEN_UV;
 	vec3 color = textureLod(scene_color, uv, 0.0).rgb;
 
 	vec2 ray = uv - vec2(0.5, 0.47);
 	float periphery = smoothstep(0.16, 0.57, length(ray * vec2(1.0, 0.83)));
-	if (strength > 0.008 && periphery > 0.0) {
+	if (!mirror && strength > 0.008 && periphery > 0.0) {
 		vec2 stride = ray * (0.022 * strength * periphery);
 		vec3 blur = 4.0 * color;
 		for (int i = 1; i <= 3; i++) {

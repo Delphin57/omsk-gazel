@@ -2,6 +2,7 @@ extends Node3D
 
 const Events = preload("res://game/course_events.gd")
 const Road = preload("res://game/road.gd")
+const Cab = preload("res://game/cab.gd")
 const Rival = preload("res://game/rival.gd")
 const ModelParts = preload("res://game/model_parts.gd")
 const AudioEvents = preload("res://game/audio_events.gd")
@@ -62,7 +63,6 @@ func advance(delta: float) -> void:
 		orb_active = game.progress >= leg_start + 30.0 and game.progress < game._stop_distances[leg] - 25.0
 		if orb_active and not before:
 			game.dashboard.show_intro_prompt("ШАР РАСЧИЩАЕТ ДОРОГУ   [W] ГАЗ")
-			game.speed_view.surge(1.0, 1.35)
 		elif before and not orb_active:
 			game.dashboard.show_intro_prompt("")
 	else:
@@ -161,9 +161,10 @@ func _split_passing_lane() -> int:
 func start_finale() -> void:
 	final_time = 0.0
 	_final_entry_gap = INF
-	game.rival.travel_lane = maxi(0, game.rival.travel_lane)
+	game.rival.at_platform = false
+	game.rival.travel_lane = game._meeting_lane()
 	_final_lane_wait = 1.8
-	game.speed_view.surge(1.0, 1.5)
+	game.cab.lane_shift_seconds = Cab.FINALE_LANE_SHIFT_SECONDS
 
 
 func _start_split() -> void:
@@ -186,7 +187,6 @@ func _start_split() -> void:
 		clone.place_on_road(game.road, 0.0)
 		_clones.append(clone)
 	game.dashboard.show_intro_prompt("СОПЕРНИК ЗАНЯЛ ВСЕ ПОЛОСЫ")
-	game.speed_view.surge(0.9, 1.1)
 
 
 func _advance_split(delta: float) -> void:
@@ -247,8 +247,8 @@ func _pace_finale(delta: float) -> void:
 		var crossing := clampf((game._finish_distance - previous) / maxf(0.001, rival.progress - previous), 0.0, 1.0)
 		rival.time = game.elapsed - delta + crossing * delta
 	_final_lane_wait = maxf(0.0, _final_lane_wait - delta)
-	if final_stretch and rival.travel_lane == game.lane:
-		rival.travel_lane += -1 if game.lane > 1 else 1
+	if rival.travel_lane == game.lane and (final_stretch or absf(game.progress - rival.progress) < 16.0):
+		rival.travel_lane = game._meeting_lane()
 	elif not final_stretch and _final_lane_wait == 0.0 and absf(rival.lateral - Road.lane_center(rival.travel_lane)) < 0.05:
 		for direction in [_final_lane_direction, -_final_lane_direction]:
 			var target: int = rival.travel_lane + direction
@@ -263,7 +263,6 @@ func _pace_finale(delta: float) -> void:
 	game._place_rival(delta)
 	if game.traffic.scatter_in_path(rival.progress, rival.lateral, rival.half_length, rival.half_width, rival) > 0:
 		game.audio.play(AudioEvents.Event.COLLISION)
-		game.speed_view.surge(0.55, 0.48)
 
 
 func _build_orb() -> void:

@@ -17,11 +17,12 @@ const FOLLOW_DELAY := 0.48
 const ENGAGE_GAP := 31.0
 const MIN_ENGAGEMENT := 2.4
 const REACTION_SECONDS := 0.75
-const FOLLOW_BUFFER := 2.0
-const FOLLOW_COMFORT := 1.8
+const FOLLOW_BUFFER := 1.8
+const FOLLOW_COMFORT := 0.9
 const MIN_DISTANCE_SCALE := 1.0 - Road.ROAD_EDGE / Road.TURN_RADIUS
 const CLEAR_MERGE_SECONDS := 1.0
 const RIVAL_MERGE_GAP := 13.0
+const LATERAL_TRACK_RATE := 1.5 * Road.LANE_WIDTH / Cab.LANE_SHIFT_SECONDS
 
 var mode := Mode.OFF
 var progress := 0.0
@@ -127,7 +128,7 @@ func advance(delta: float, game, queue_taken: bool) -> void:
 	speed = step / delta
 	var near_rival: bool = absf(progress - rival.progress) < Traffic.CAR_SPACING and absf(next_x - rival.lateral) < Traffic.RIVAL_LATERAL_CLEARANCE
 	if not near_rival and game.traffic.can_merge(progress, next_x, lateral):
-		lateral = move_toward(lateral, next_x, 6.5 * delta)
+		lateral = move_toward(lateral, next_x, LATERAL_TRACK_RATE * delta)
 	if mode == Mode.CLEARING and absf(game.progress - progress) > Road.BUILD_AHEAD:
 		mode = Mode.OFF
 		hide()
