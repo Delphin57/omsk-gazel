@@ -8,7 +8,6 @@ const PAPER := Color("e9e9d8")
 const MUTED := Color("a5aea2")
 const AMBER := Color("ffce79")
 const TRACK := Color("414b49")
-const HINT_BOUNDS := Rect2(-474, 22, 450, 106)
 
 var _root := Control.new()
 var _score: Label
@@ -17,11 +16,10 @@ var _score_changes := VBoxContainer.new()
 var _race_clock: Label
 var _intro_fade: ColorRect
 var _intro_title: Label
-var _intro_hint: Label
 var _cabin_hint: Label
+var _cabin_camera: Camera3D
+var _cabin_anchor: Marker3D
 var _countdown: Label
-var _shake_time := 0.0
-var _hint_shaking := false
 var _results: Panel
 var _result_title: Label
 var _result_player_points: Label
@@ -43,13 +41,8 @@ func _ready() -> void:
 	_build_intro()
 
 
-func _process(delta: float) -> void:
-	if _hint_shaking:
-		_shake_time += delta
-		var offset := roundf(sin(_shake_time * 68.0) * 4.0)
-		_intro_hint.offset_left = HINT_BOUNDS.position.x + offset
-		_intro_hint.offset_right = HINT_BOUNDS.end.x + offset
-		_intro_hint.offset_top = HINT_BOUNDS.position.y + roundf(cos(_shake_time * 93.0) * 3.0)
+func _process(_delta: float) -> void:
+	_position_cabin_hint()
 
 
 func update_race(elapsed: float, _rival_score: int) -> void:
@@ -72,35 +65,31 @@ func show_intro_card(word: String, tint: Color = Color.WHITE) -> void:
 	_intro_title.visible = not word.is_empty()
 
 
-func show_intro_prompt(value: String, shake: bool = false) -> void:
-	_intro_hint.text = value
-	_intro_hint.visible = not value.is_empty()
-	_hint_shaking = shake
-	_shake_time = 0.0
-	_intro_hint.offset_left = HINT_BOUNDS.position.x
-	_intro_hint.offset_right = HINT_BOUNDS.end.x
-	_intro_hint.offset_top = HINT_BOUNDS.position.y
-	_intro_hint.add_theme_font_size_override("font_size", 31 if shake else 22)
-
-
 func show_countdown(count: int) -> void:
 	_countdown.text = str(count)
 	_countdown.visible = count > 0
 
 
-func show_cabin_prompt(value: String, camera: Camera3D = null, anchor: Vector3 = Vector3.ZERO) -> void:
-	_cabin_hint.hide()
-	if value.is_empty() or camera == null or camera.is_position_behind(anchor):
-		return
-	var projected := camera.unproject_position(anchor)
-	var viewport_size := get_viewport().get_visible_rect().size
-	if not Rect2(Vector2.ZERO, viewport_size).has_point(projected):
+func show_cabin_prompt(value: String, camera: Camera3D = null, anchor: Marker3D = null) -> void:
+	if _cabin_hint.text == value and _cabin_camera == camera and _cabin_anchor == anchor:
 		return
 	_cabin_hint.text = value
-	var point := projected / viewport_size * _root.size
-	var offset := Vector2(_cabin_hint.size.x * 0.5, _cabin_hint.size.y + 12.0)
-	_cabin_hint.position = (point - offset).clamp(Vector2(12, 12), _root.size - _cabin_hint.size - Vector2(12, 12))
-	_cabin_hint.show()
+	_cabin_camera = camera
+	_cabin_anchor = anchor
+	_position_cabin_hint()
+
+
+func _position_cabin_hint() -> void:
+	if _cabin_hint.text.is_empty() or not is_instance_valid(_cabin_camera) or not is_instance_valid(_cabin_anchor):
+		_cabin_hint.hide()
+		return
+	var anchor := _cabin_anchor.global_position
+	var projected := _cabin_camera.unproject_position(anchor)
+	var viewport_rect := get_viewport().get_visible_rect()
+	_cabin_hint.visible = not _cabin_camera.is_position_behind(anchor) and viewport_rect.has_point(projected)
+	if _cabin_hint.visible:
+		var point := projected / viewport_rect.size * _root.size
+		_cabin_hint.position = point - Vector2(_cabin_hint.size.x * 0.5, _cabin_hint.size.y + 12.0)
 
 
 func show_finish(score: int, elapsed: float, rival_score: int, rival_time: float, delivered: int) -> void:
@@ -200,14 +189,10 @@ func _build_intro() -> void:
 	_intro_fade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_intro_fade.z_index = 1
 	_countdown = _intro_label(Vector2(0.5, 0.0), Rect2(-90, 14, 180, 90), 78)
-	_intro_hint = _intro_label(Vector2(1.0, 0.0), HINT_BOUNDS, 22)
-	_intro_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	_intro_hint.vertical_alignment = VERTICAL_ALIGNMENT_TOP
-	_cabin_hint = _intro_label(Vector2.ZERO, Rect2(0, 0, 320, 58), 21)
+	_cabin_hint = _intro_label(Vector2.ZERO, Rect2(0, 0, 420, 60), 21)
 	_cabin_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_intro_title = _intro_label(Vector2(0.5, 0.5), Rect2(-590, -83, 1180, 166), 110)
 	_intro_title.z_index = 2
-	_intro_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	set_intro_fade(0.0)
 
 

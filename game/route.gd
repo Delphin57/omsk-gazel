@@ -20,30 +20,34 @@ enum Phase { INTRO, DRIVING, STOPPED, FINISHED }
 
 const FINISH_RUNOUT := 80.0
 const FINISH_FADE_SECONDS := 0.9
-const STOP_SECONDS := 10.0
-const APPROACH_DISTANCE := 65.0
+const STOP_SECONDS := 10.0 * BusStop.WALK_TIME_SCALE
+const STOP_WARNING_DISTANCE := 45.0
+const DEPARTURE_PROMPT_SECONDS := 2.0
+const LANE_HINT_SECONDS := 7.0
 const MAX_SPEED := 20.5
 const THROTTLE_RATE := 5.2
 const ORB_ACCELERATION := 8.6
+const FINALE_FAST_GEAR := 90.0 / 3.6
+const FINALE_FAST_ACCELERATION := 1.15
 const COAST_RATE := 1.4
 const BRAKE_RATE := 9.0
 const APPROACH_BRAKE := 5.5
 const IMPACT_COOLDOWN := 0.26
-const TRAFFIC_PENALTY := 5
+const TRAFFIC_PENALTY := 2
 const DEPARTURE_RAMP := 1.3
 const RIVAL_CONTACT_MARGIN := 0.05
 const EXIT_STEP := 0.9
 const BOARD_STEP := 0.62
-const SERVICE_BOOST_DURATION := 2.4
-const SERVICE_BOOST_RATE := 2.5
 const SIGNAL_LANE_LOCK_DISTANCE := 16.0
 const SIGNAL_HONK_REPLY := 0.62
 const SIGNAL_YELLOW_AT := 1.65
 const SIGNAL_RELEASE_AT := 2.65
 const REMATCH_COUNTDOWN := 3.0
+const FINAL_TITLE_SECONDS := 1.10
 const SIGNAL_RIVAL_TIMEOUT := 4.0
 const SIGNAL_QUEUE_DISTANCE := 9.0
 const SIGNAL_TRAFFIC_DISTANCE := 58.0
+const GREEN_RUNOUT := 72.0
 const HORN_REACH := 9.0
 const DRIFT_LEAD_DISTANCE := 29.0
 const DRIFT_CLEAR_BEFORE := 26.0
@@ -93,6 +97,7 @@ var _signals: Dictionary[int, Node3D] = {}
 var _green_signals: Dictionary[int, bool] = {}
 var _signal_wait := 0.0
 var _signal_arrival_wait := 0.0
+var _green_runout_end := -INF
 var _impact_left := 0.0
 var _departure_time := DEPARTURE_RAMP
 var _drift_leg := -1
@@ -114,7 +119,7 @@ var _boarded := 0
 var _exit_progress := 0.0
 var _board_progress := 0.0
 var _pending_exits := 0
-var _service_boost_left := 0.0
+var _departure_prompt_until := -INF
 
 @onready var road: Road = $Road
 @onready var traffic: Traffic = $Traffic
@@ -155,8 +160,6 @@ func _input(event: InputEvent) -> void:
 		if event.is_action_pressed("restart"):
 			get_tree().reload_current_scene()
 		return
-	if event.is_action_pressed("high_beam") and cab.toggle_high_beam():
-		sequence.challenge_blocker()
 	if phase == Phase.INTRO:
 		intro.handle_input(event)
 		return
@@ -184,7 +187,6 @@ func _physics_process(delta: float) -> void:
 
 	elapsed += delta
 	_impact_left = maxf(0.0, _impact_left - delta)
-	intro.update_race_prompts(elapsed)
 	sequence.advance(delta)
 	var previous_speed := speed
 	if phase == Phase.DRIVING:
@@ -199,6 +201,8 @@ func _physics_process(delta: float) -> void:
 		_advance_stop(delta)
 		if phase_remaining <= 0.000001:
 			_depart()
+	if phase == Phase.DRIVING and _departure_prompt_until == INF and progress > _stop_distances[stop_index - 1] + 0.05:
+		_departure_prompt_until = elapsed + DEPARTURE_PROMPT_SECONDS
 
 	_advance_rival(delta)
 	var traffic_rival := rival.progress if not sequence.platform_pass.is_fading_or_hidden() else INF
@@ -223,12 +227,14 @@ func _advance_finish(delta: float) -> void:
 	var roll_time := minf(delta, FINISH_FADE_SECONDS - _finish_fade_elapsed)
 	if roll_time > 0.0:
 		progress += speed * roll_time
-		_scatter_from_player(progress, cab._lane_offset)
+		if sequence.late.final_time >= 0.0:
+			_scatter_from_player(progress, cab._lane_offset)
 		_place_player(false, roll_time)
 		cab.update_pitch(0.0, roll_time)
 		_finish_fade_elapsed += roll_time
 		dashboard.set_intro_fade(smoothstep(0.0, FINISH_FADE_SECONDS, _finish_fade_elapsed))
 		_stream_course()
+		_update_hud()
 	if rival.time < 0.0 or roll_time > 0.0:
 		elapsed += delta
 		_advance_rival(delta)
@@ -271,6 +277,7 @@ func _build_course() -> void:
 func launch_race() -> void:
 	phase = Phase.DRIVING
 	speed = 0.0
+	_green_runout_end = progress + GREEN_RUNOUT
 	rival.launch(8.0)
 	rival.place_on_road(road, 0.0)
 	traffic.start_race(road, progress)
@@ -282,6 +289,9 @@ func _advance_drive(delta: float) -> void:
 	var marker := _finish_distance if final_leg else _stop_distances[stop_index]
 	var signal_event := _red_signal(stop_index)
 	var finale_approach := signal_event != null and signal_event.kind == CourseEvents.Kind.FINALE
+	var finale := sequence.late.final_time >= 0.0
+	var signal_pullaway := progress < _green_runout_end
+	var follow_traffic := not finale and (signal_pullaway or signal_event != null and signal_event.distance - progress <= SIGNAL_TRAFFIC_DISTANCE)
 	if finale_approach:
 		traffic.prepare_finale_approach(signal_event.distance, mini(lane, Road.RIGHT_LANE), _meeting_lane())
 	var bay_end := road.bus_bay_end(progress)
@@ -298,7 +308,7 @@ func _advance_drive(delta: float) -> void:
 		_departure_time = minf(DEPARTURE_RAMP, _departure_time + delta)
 	speed = _pedal_speed(speed, delta)
 	var blocker := sequence.blocker
-	var blocker_limit := blocker.player_limit(progress, cab._lane_offset)
+	var blocker_limit := blocker.player_limit(progress, cab._lane_offset, road)
 	if blocker.mode in [RoadBlocker.Mode.APPROACH, RoadBlocker.Mode.BLOCKING]:
 		# Following the blocker must not feed the reduced speed back into its pace.
 		blocker.player_free_speed = _pedal_speed(blocker.player_free_speed, delta)
@@ -311,8 +321,8 @@ func _advance_drive(delta: float) -> void:
 		var gap_after_step := maxf(0.0, braking_point - progress - projected_step)
 		var approach_speed := sqrt(2.0 * APPROACH_BRAKE * gap_after_step)
 		speed = minf(speed, maxf(approach_speed, previous_speed - APPROACH_BRAKE * delta))
-	if finale_approach:
-		var traffic_speed := traffic.finale_follow_speed(progress, cab._lane_offset)
+	if follow_traffic or finale_approach:
+		var traffic_speed := traffic.follow_speed(progress, cab._lane_offset)
 		speed = minf(speed, maxf(traffic_speed, previous_speed - APPROACH_BRAKE * delta))
 	var traffic_limit := sequence.late.player_limit()
 	traffic_limit = minf(traffic_limit, blocker_limit)
@@ -322,20 +332,21 @@ func _advance_drive(delta: float) -> void:
 		var clearance := _rival_longitudinal_clearance(true, cab._lane_offset, rival.lateral, rival.drift_yaw)
 		if finale_approach:
 			clearance += Traffic.FINALE_CONTACT_BUFFER
-			var room := rival.progress - progress - clearance - 2.0
-			var rival_pace := maxf(0.0, rival.current_speed() + room * 0.85)
-			speed = minf(speed, maxf(rival_pace, previous_speed - APPROACH_BRAKE * delta))
+		var room := rival.progress - progress - clearance - 1.5
+		var rival_pace := maxf(0.0, rival.current_speed() + room * 0.75)
+		speed = minf(speed, maxf(rival_pace, previous_speed - APPROACH_BRAKE * delta))
 		traffic_limit = minf(traffic_limit, rival.progress - clearance)
 	var next_progress := progress + (previous_speed + speed) * 0.5 * delta
 	if next_progress > progress:
 		var contact_progress := minf(next_progress, maxf(progress, traffic_limit))
-		if sequence.late.final_time >= 0.0:
+		if finale:
 			_scatter_from_player(contact_progress, cab._lane_offset)
-		elif not finale_approach:
+		elif not finale_approach and not follow_traffic:
 			var impact := traffic.push_from_behind(contact_progress, cab._lane_offset, speed)
 			if impact > 0.0:
 				_vehicle_impact(impact)
-	traffic_limit = minf(traffic_limit, traffic.player_limit(progress, cab._lane_offset))
+	if not finale:
+		traffic_limit = minf(traffic_limit, traffic.player_limit(progress, cab._lane_offset))
 	if next_progress > traffic_limit:
 		next_progress = maxf(progress, traffic_limit)
 		speed = minf(speed, (next_progress - progress) / delta)
@@ -346,7 +357,7 @@ func _advance_drive(delta: float) -> void:
 			_wait_for_green(signal_event, delta)
 			return
 		var distance := signal_event.distance - next_progress
-		var queued := distance <= SIGNAL_TRAFFIC_DISTANCE and next_progress >= traffic_limit - 0.1
+		var queued := distance <= SIGNAL_TRAFFIC_DISTANCE and next_progress >= traffic_limit - Traffic.FINALE_CONTACT_BUFFER - 2.0
 		if not finale_approach and (_signal_wait > 0.0 or speed < 1.0 and (distance <= SIGNAL_QUEUE_DISTANCE or queued)):
 			_wait_for_green(signal_event, delta)
 	if braking_point == marker and next_progress >= marker - 0.025:
@@ -362,7 +373,6 @@ func _advance_drive(delta: float) -> void:
 		finish_time = elapsed - delta + crossing * delta
 		phase = Phase.FINISHED
 		_set_player_horn(false)
-		dashboard.show_intro_prompt("")
 	elif lane == Road.BUS_LANE:
 		if absf(cab._lane_offset - Road.PARKING_X) <= 0.30:
 			_start_stop()
@@ -371,9 +381,9 @@ func _advance_drive(delta: float) -> void:
 
 
 func _scatter_from_player(at: float, lateral: float, rear_length: float = 0.0) -> void:
-	if sequence.late.final_time < 0.0:
-		return
-	if traffic.scatter_in_path(at, lateral, Cab.FRONT_LENGTH, Cab.HALF_WIDTH, cab, rear_length) > 0:
+	var hits := traffic.scatter_in_path(at, lateral, Cab.FRONT_LENGTH, Cab.HALF_WIDTH, cab, rear_length)
+	if hits > 0:
+		speed = maxf(0.0, speed - LateRace.finale_impact_loss(speed) * hits)
 		_vehicle_impact(0.72)
 
 
@@ -391,6 +401,9 @@ func _pedal_speed(from_speed: float, delta: float) -> float:
 	if not Input.is_action_pressed("accelerate"):
 		return move_toward(from_speed, 0.0, COAST_RATE * delta)
 	var pullaway := lerpf(0.18, 1.0, smoothstep(0.0, DEPARTURE_RAMP, _departure_time))
+	if sequence.late.final_time >= 0.0:
+		var acceleration := THROTTLE_RATE if from_speed < FINALE_FAST_GEAR else FINALE_FAST_ACCELERATION
+		return move_toward(from_speed, LateRace.FINAL_SPEED, acceleration * delta * pullaway)
 	if sequence.late.orb_active:
 		return move_toward(from_speed, LateRace.ORB_SPEED, ORB_ACCELERATION * delta * pullaway)
 	return move_toward(from_speed, MAX_SPEED, THROTTLE_RATE * delta * pullaway)
@@ -456,15 +469,14 @@ func _advance_rival(delta: float) -> void:
 func _place_player(parked: bool, delta: float) -> void:
 	var next_lateral := cab.next_lateral(lane, parked, delta)
 	var blocked := not sequence.platform_pass.is_fading_or_hidden() and _rival_contact(next_lateral, rival.progress, rival.lateral, rival.drift_yaw)
-	if blocked and (traffic.is_finale_approach(progress) or sequence.late.final_time >= 0.0):
+	if blocked:
 		blocked = absf(next_lateral - rival.lateral) <= absf(cab._lane_offset - rival.lateral)
 	blocked = blocked or sequence.blocker.blocks_player_merge(progress, cab._lane_offset, next_lateral)
-	if not parked and not blocked:
+	if not parked and not blocked and not is_equal_approx(cab._lane_offset, next_lateral):
 		if sequence.late.final_time >= 0.0:
-			if not is_equal_approx(cab._lane_offset, next_lateral):
-				_scatter_from_player(progress, next_lateral, Cab.REAR_LENGTH)
+			_scatter_from_player(progress, next_lateral, Cab.REAR_LENGTH)
 		else:
-			var contact := traffic.push_side(progress, cab._lane_offset, next_lateral, speed)
+			var contact := traffic.push_side(progress, cab._lane_offset, next_lateral)
 			blocked = contact != Traffic.SideContact.CLEAR
 			if contact == Traffic.SideContact.PUSH:
 				_vehicle_impact(0.38)
@@ -480,6 +492,11 @@ func _place_rival(delta: float) -> void:
 	var clear_of_player := not _rival_contact(cab._lane_offset, rival.progress, next_lateral, 0.0)
 	if not clear_of_player and (traffic.is_finale_approach(progress) or sequence.late.final_time >= 0.0):
 		clear_of_player = absf(next_lateral - cab._lane_offset) > absf(rival.lateral - cab._lane_offset)
+	if clear_of_player and progress < _green_runout_end and rival.progress > progress:
+		if _rival_overlaps_laterally(cab._lane_offset, next_lateral, 0.0) and not _rival_overlaps_laterally(cab._lane_offset, rival.lateral, 0.0):
+			var closing_speed := maxf(0.0, speed - rival.current_speed())
+			var clearance := _rival_longitudinal_clearance(true, cab._lane_offset, next_lateral, 0.0)
+			clear_of_player = rival.progress - progress >= clearance + 1.5 + closing_speed * closing_speed / (2.0 * APPROACH_BRAKE)
 	rival.place_on_road(road, delta if free_of_traffic and clear_of_player else 0.0)
 
 
@@ -524,13 +541,12 @@ func _exchange_complete() -> bool:
 
 
 func _advance_stop(delta: float) -> void:
-	if _exchange_complete() or absf(cab._lane_offset - Road.PARKING_X) > 0.05:
+	if _exchange_complete():
 		return
-	if Input.is_action_pressed("honk"):
-		_service_boost_left = SERVICE_BOOST_DURATION
-	var boosted_seconds := minf(_service_boost_left, delta)
-	_service_boost_left -= boosted_seconds
-	var service_time := delta + (SERVICE_BOOST_RATE - 1.0) * boosted_seconds
+	var platform := _platforms[stop_index]
+	var service_time := platform.service_time(delta)
+	if absf(cab._lane_offset - Road.PARKING_X) > 0.05:
+		return
 	if _exited < _exit_total:
 		var exit_time := (_exit_total - _exited) * EXIT_STEP - _exit_progress
 		var available_for_exit := minf(service_time, exit_time)
@@ -550,17 +566,18 @@ func _advance_stop(delta: float) -> void:
 		_board_progress += service_time
 		while _board_progress >= BOARD_STEP and _boarded < _board_total and passengers < Cab.CAPACITY:
 			_board_progress -= BOARD_STEP
-			cab.board_passenger(passengers, _platforms[stop_index].boarding_variant(_boarded))
+			cab.board_passenger(passengers, platform.boarding_variant(_boarded))
 			_boarded += 1
 			passengers += 1
 			audio.play(AudioEvents.Event.PASSENGER_BOARD)
-	_platforms[stop_index].show_exchange(_exited, _boarded, _exit_progress / EXIT_STEP, _board_progress / BOARD_STEP)
+	platform.show_exchange(_exited, _boarded, _exit_progress / EXIT_STEP, _board_progress / BOARD_STEP)
+	if _exchange_complete():
+		_departure_prompt_until = INF
 
 
 func _miss_stop() -> void:
 	_change_score(-missed_stop_penalty)
 	audio.play(AudioEvents.Event.MISSED_STOP)
-	dashboard.show_intro_prompt("")
 	stop_index += 1
 	sequence.sync_traffic()
 
@@ -577,10 +594,10 @@ func _start_stop() -> void:
 	_boarded = 0
 	_exit_progress = 0.0
 	_board_progress = 0.0
-	_service_boost_left = 0.0
 	platform.prepare_service(cab.passenger_variants(_exit_total), _board_total)
 	cab.set_service_door(true)
-	dashboard.show_intro_prompt("ПРОБЕЛ — ускорить посадку   W — выезд")
+	var completed := _exchange_complete()
+	_departure_prompt_until = INF if completed else -INF
 	audio.play(AudioEvents.Event.ARRIVAL)
 
 
@@ -589,7 +606,6 @@ func _depart() -> void:
 	_platforms[stop_index].finish_service(_exited, _boarded)
 	cab.set_service_door(false)
 	_departure_time = 0.0
-	dashboard.show_intro_prompt("")
 	stop_index += 1
 	sequence.sync_traffic()
 	phase = Phase.DRIVING
@@ -608,7 +624,7 @@ func _change_lane(direction: int) -> void:
 	var next_lane := clampi(lane + direction, 0, rightmost)
 	var cancel_entry := lane == Road.BUS_LANE and direction < 0
 	var finale := sequence.late.final_time >= 0.0
-	if next_lane == lane or not finale and not cancel_entry and absf(cab._lane_offset - Road.lane_center(lane)) > 0.05:
+	if next_lane == lane:
 		return
 	if cancel_entry and absf(cab._lane_offset - Road.lane_center(Road.RIGHT_LANE)) < 0.30:
 		lane = next_lane
@@ -634,12 +650,13 @@ func _honk() -> void:
 		if not sequence.challenge_blocker():
 			traffic.boost_car_ahead(lane, progress + Cab.FRONT_LENGTH, HORN_REACH, true)
 	elif phase == Phase.STOPPED and not _exchange_complete():
-		_service_boost_left = SERVICE_BOOST_DURATION
+		_platforms[stop_index].boost_service()
 
 
 func _set_player_horn(active: bool) -> void:
 	audio.set_horn_pressed(active)
 	cab.set_horn_pose(active)
+	cab.headlights.set_high_beam(active)
 
 
 func _pause_game() -> void:
@@ -673,13 +690,17 @@ func _update_hud() -> void:
 	var status := "До остановки %d м" % distance
 	if phase == Phase.STOPPED:
 		status = "%02d с   Выход %d/%d  Вход %d/%d" % [ceili(phase_remaining), _exited, _exit_total, _boarded, _board_total]
-		if _exchange_complete():
-			status = "W - выезд   %02d с" % ceili(phase_remaining)
 	elif final_leg:
-		status = "До финиша %d м" % distance
-	elif distance <= APPROACH_DISTANCE and lane != Road.BUS_LANE:
-		status = "%d м   Полоса остановки справа" % distance
-	cab.update_displays(speed, progress, stop_index, status)
+		status = "До конечной %d м" % distance
+	var stop_warning := phase == Phase.DRIVING and not final_leg and distance <= STOP_WARNING_DISTANCE
+	var warning_lit := stop_warning and fposmod(elapsed, 0.5) < 0.28
+	cab.update_displays(speed, progress, stop_index, status, elapsed < _departure_prompt_until, stop_warning, warning_lit)
+	if phase != Phase.INTRO:
+		if phase == Phase.DRIVING and elapsed < LANE_HINT_SECONDS:
+			dashboard.show_cabin_prompt("A / D — смена полосы", cab._camera, cab.windshield_hint)
+		else:
+			dashboard.show_cabin_prompt("")
+
 
 func _place_platforms() -> void:
 	for index in _platforms.size():
@@ -744,29 +765,27 @@ func _wait_for_green(encounter: CourseEvents.Encounter, delta: float) -> void:
 	if _signal_wait >= SIGNAL_RELEASE_AT:
 		_green_signals[encounter.leg] = true
 		gates.set_signal(_signals[encounter.leg], RaceGates.Light.GREEN)
+		_green_runout_end = progress + GREEN_RUNOUT
 		_signal_wait = 0.0
 		_signal_arrival_wait = 0.0
 
 
 func _advance_rematch_countdown(encounter: CourseEvents.Encounter, before: float) -> void:
 	var finale := encounter.kind == CourseEvents.Kind.FINALE
-	var title_seconds := 2.25 if finale else 0.0
+	var title_seconds := 3.0 * FINAL_TITLE_SECONDS if finale else 0.0
 	if before == 0.0:
 		rival.honk()
 		dashboard.set_race_clock_visible(false)
 		if finale:
-			dashboard.show_intro_card("ПОСЛЕДНИЙ РЫВОК")
-		else:
-			dashboard.show_intro_prompt("ПОВТОРНЫЙ СТАРТ    [W] ГАЗ    [ПРОБЕЛ] СИГНАЛ")
+			dashboard.show_intro_card("ФИНАЛЬНЫЙ РЫВОК")
 	if finale and _signal_wait < title_seconds:
-		if before < 1.47 and _signal_wait >= 1.47:
+		if before < 2.0 * FINAL_TITLE_SECONDS and _signal_wait >= 2.0 * FINAL_TITLE_SECONDS:
 			dashboard.show_intro_card("ПЕРВЫМ", Color("ff5750"))
-		elif before < 0.72 and _signal_wait >= 0.72:
+		elif before < FINAL_TITLE_SECONDS and _signal_wait >= FINAL_TITLE_SECONDS:
 			dashboard.show_intro_card("БУДЬ")
 		return
 	if finale and before < title_seconds:
 		dashboard.show_intro_card("")
-		dashboard.show_intro_prompt("ДО ФИНИША   [W] ГАЗ")
 	var count := maxi(0, ceili(REMATCH_COUNTDOWN + title_seconds - _signal_wait - 0.000001))
 	dashboard.show_countdown(count)
 	rival.rev(0.9)
@@ -776,15 +795,14 @@ func _advance_rematch_countdown(encounter: CourseEvents.Encounter, before: float
 		return
 	_green_signals[encounter.leg] = true
 	gates.set_signal(_signals[encounter.leg], RaceGates.Light.GREEN)
+	_green_runout_end = progress + GREEN_RUNOUT
 	dashboard.set_race_clock_visible(true)
-	dashboard.show_intro_prompt("")
-	if not finale:
-		rival.travel_lane = maxi(0, rival.travel_lane)
-	rival.launch(6.5)
 	if finale:
-		traffic.start_finale()
+		traffic.start_finale(road)
 		sequence.late.start_finale()
 	else:
+		rival.travel_lane = maxi(0, rival.travel_lane)
+		rival.launch(6.5)
 		sequence.restart_at_green()
 	_signal_wait = 0.0
 	_signal_arrival_wait = 0.0

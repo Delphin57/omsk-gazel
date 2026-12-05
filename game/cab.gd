@@ -25,7 +25,8 @@ const MERGE_BUFFER := 1.15
 const DOOR_HINGE := Vector3(0.96, 1.36, -1.68)
 const DOOR_STEP := Vector3(1.02, 1.02, -1.35)
 const DOOR_INSIDE := Vector3(0.56, 1.18, -1.35)
-const STEERING_HINT := Vector3(-0.56, 1.45, -2.02)
+const STEERING_HINT_POSITION := Vector3(-0.56, 1.82, -2.20)
+const WINDSHIELD_HINT_POSITION := Vector3(-0.56, 2.00, -2.36)
 
 @export_range(0.0, 2.0) var engine_vibration := 1.0
 
@@ -47,6 +48,10 @@ var _driver: Node3D
 var _driver_honking: Node3D
 var _route_display: CabDisplay
 var _speedometer: CabDisplay
+var steering_hint: Marker3D
+var windshield_hint: Marker3D
+var map_hint: Marker3D
+var speedometer_hint: Marker3D
 var _lane_offset := 0.0
 var _lane_start := 0.0
 var _lane_target := 0.0
@@ -104,13 +109,17 @@ func focus_on_display(speedometer: bool, delta: float) -> void:
 	guide_view(atan2(-direction.x, -direction.z), atan2(direction.y, Vector2(direction.x, direction.z).length()), delta)
 
 
-func display_hint_anchor(speedometer: bool) -> Vector3:
-	var face := _speedometer.surface if speedometer else _route_display.surface
-	return face.to_global(face.get_aabb().get_center()) + Vector3.UP * 0.11
+func _display_hint_position(display: CabDisplay) -> Vector3:
+	var face := display.surface
+	return _body.to_local(face.to_global(face.get_aabb().get_center())) + Vector3.UP * 0.11
 
 
-func steering_hint_anchor() -> Vector3:
-	return _body.to_global(STEERING_HINT * MODEL_SCALE)
+func _add_hint_marker(marker_name: String, local_position: Vector3) -> Marker3D:
+	var marker := Marker3D.new()
+	marker.name = marker_name
+	marker.position = local_position
+	_body.add_child(marker)
+	return marker
 
 
 func impact(strength: float) -> void:
@@ -180,10 +189,6 @@ func set_horn_pose(active: bool) -> void:
 	_update_driver_pose()
 
 
-func toggle_high_beam() -> bool:
-	return headlights.toggle_high_beam()
-
-
 func play_horn_reply(duration: float) -> void:
 	_horn_reply_remaining = duration
 	_update_driver_pose()
@@ -231,10 +236,10 @@ func power_display(speedometer: bool) -> void:
 	display.power_on()
 
 
-func update_displays(speed: float, progress: float, stop_index: int, status: String) -> void:
+func update_displays(speed: float, progress: float, stop_index: int, status: String, departing: bool, stop_warning: bool, warning_lit: bool) -> void:
 	_shake_strength = smoothstep(0.0, 24.0, speed)
 	_speedometer.update_speed(speed)
-	_route_display.update_position(progress, stop_index, status)
+	_route_display.update_position(progress, stop_index, status, departing, stop_warning, warning_lit)
 
 
 func _build_interior() -> void:
@@ -252,7 +257,7 @@ func _build_interior() -> void:
 		ModelParts.paint(body_mesh, index, palette[index % palette.size()])
 	_body.add_child(headlights)
 	var bounds := (_body.global_transform.affine_inverse() * body_mesh.global_transform) * body_mesh.get_aabb()
-	headlights.setup(bounds, true)
+	headlights.setup(bounds)
 	_door.name = "ServiceDoor"
 	_door.position = DOOR_HINGE
 	_body.add_child(_door)
@@ -270,6 +275,10 @@ func _build_interior() -> void:
 	_route_display.bind(_mount(assembly, MAP), false)
 	_speedometer = CabDisplay.new()
 	_speedometer.bind(_mount(assembly, SPEEDOMETER), true)
+	steering_hint = _add_hint_marker("SteeringHint", STEERING_HINT_POSITION * MODEL_SCALE)
+	windshield_hint = _add_hint_marker("WindshieldHint", WINDSHIELD_HINT_POSITION * MODEL_SCALE)
+	map_hint = _add_hint_marker("MapHint", _display_hint_position(_route_display))
+	speedometer_hint = _add_hint_marker("SpeedometerHint", _display_hint_position(_speedometer))
 	_build_passengers()
 	var mirrors := CabMirrors.new()
 	mirrors.name = "RearviewCameras"

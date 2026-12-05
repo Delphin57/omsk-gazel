@@ -8,7 +8,7 @@ var _lenses: StandardMaterial3D
 var _beams: Array[SpotLight3D] = []
 
 
-func setup(bounds: AABB, player_controlled: bool = false) -> void:
+func setup(bounds: AABB) -> void:
 	name = "Headlights"
 	_lenses = Blocks.material(WARM_WHITE)
 	_lenses.emission_enabled = true
@@ -19,35 +19,25 @@ func setup(bounds: AABB, player_controlled: bool = false) -> void:
 	for side in [-1.0, 1.0]:
 		var center := Vector3(lamp_x + side * bounds.size.x * 0.36, lamp_y, lamp_z)
 		Blocks.box(self, "Lens", Vector3(bounds.size.x * 0.13, bounds.size.y * 0.085, 0.10), center, _lenses)
-		if player_controlled:
-			_add_beam(center)
-	if not player_controlled:
-		_add_beam(Vector3(lamp_x, lamp_y, lamp_z))
-	apply_low_beam(player_controlled)
+		_add_beam(center)
+	_apply_low_beam()
 
 
-func apply_low_beam(player_controlled: bool) -> void:
+func _apply_low_beam() -> void:
 	high_beam = false
 	_lenses.emission_energy_multiplier = 1.15
-	if player_controlled:
-		_configure_beams(29.0, 33.0, 1.35, -0.085)
-	else:
-		_configure_beams(19.0, 39.0, 0.85, -0.10)
+	_configure_beams(29.0, 33.0, 1.35, -0.085)
 
 
-func toggle_high_beam() -> bool:
-	if high_beam:
-		apply_low_beam(true)
-	else:
+func set_high_beam(active: bool) -> void:
+	if high_beam == active:
+		return
+	if active:
 		high_beam = true
-		_lenses.emission_energy_multiplier = 2.45
-		_configure_beams(63.0, 24.0, 3.8, -0.035)
-	return high_beam
-
-
-func set_beam_visible(active: bool) -> void:
-	for beam in _beams:
-		beam.visible = active
+		_lenses.emission_energy_multiplier = 4.9
+		_configure_beams(63.0, 24.0, 7.6, -0.035)
+	else:
+		_apply_low_beam()
 
 
 func _add_beam(center: Vector3) -> void:

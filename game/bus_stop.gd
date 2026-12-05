@@ -9,6 +9,9 @@ const PLATFORM = preload("res://new_models/ostanovka_wip (2).fbx")
 const StreetFont = preload("res://fonts/vcrosdmonorus_vhsicons.ttf")
 
 const QUEUE_SIZE := 5
+const WALK_TIME_SCALE := 3.0
+const HORN_BOOST_SECONDS := 1.0
+const HORN_BOOST_RATE := 5.0
 const DRIVER_OFFSET_Z := -1.15
 const PLATFORM_X := Road.CURB_X + 0.54
 const CAB_OFFSET := Vector3(Road.PARKING_X - PLATFORM_X, 0, -DRIVER_OFFSET_Z)
@@ -25,6 +28,7 @@ var _leaving: Array[Passenger] = []
 var _exit_total := 0
 var _board_total := 0
 var _board_from_front := false
+var _horn_boost_left := 0.0
 
 
 func _ready() -> void:
@@ -42,6 +46,7 @@ func place_platform(stop_name: String, distance: float) -> void:
 
 
 func prepare_service(exiting_models: PackedInt32Array, board_total: int, board_from_front: bool = false) -> void:
+	_horn_boost_left = 0.0
 	_exit_total = exiting_models.size()
 	_board_total = board_total
 	_board_from_front = board_from_front
@@ -53,6 +58,16 @@ func prepare_service(exiting_models: PackedInt32Array, board_total: int, board_f
 			_leaving.append(leaving)
 		_leaving[index].set_variant(exiting_models[index])
 	show_exchange(0, 0, 0.0, 0.0)
+
+
+func boost_service() -> void:
+	_horn_boost_left = HORN_BOOST_SECONDS
+
+
+func service_time(delta: float) -> float:
+	var boosted_seconds := minf(_horn_boost_left, delta)
+	_horn_boost_left -= boosted_seconds
+	return (delta + (HORN_BOOST_RATE - 1.0) * boosted_seconds) / WALK_TIME_SCALE
 
 
 func clear_rival_queue() -> void:

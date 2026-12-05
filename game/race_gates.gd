@@ -93,7 +93,7 @@ func place_finish(at: Transform3D) -> Node3D:
 		Blocks.box(gate, "FinishPost", Vector3(0.34, 4.8, 0.36), Vector3(8.63 * side, 2.4, 0), mint)
 	Blocks.box(gate, "FinishBeam", Vector3(17.6, 0.82, 0.46), Vector3(0, 4.54, 0), _frame)
 	var finish_text := Label3D.new()
-	finish_text.text = "ФИНИШ"
+	finish_text.text = "КОНЕЧНАЯ"
 	finish_text.font = VCR_FONT
 	finish_text.font_size = 54
 	finish_text.pixel_size = 0.011

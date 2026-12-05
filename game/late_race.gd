@@ -13,6 +13,9 @@ const ORB_SPEED := 32.0
 const ORB_AHEAD := 18.0
 const ORB_HEIGHT := 8.6
 const ORB_RADIUS := 3.65
+const ORB_ASCENT := 12.0
+const ORB_TRANSITION_SECONDS := 1.15
+const ORB_EXIT_DISTANCE := 92.0
 const BEAM_RADIUS := 9.0
 const BEAM_HEIGHT := 6.4
 const SPLIT_SPEED := 18.0
@@ -23,7 +26,8 @@ const SPLIT_VIEW_GAP := 41.0
 const FINAL_SPRINT := 1120.0
 const FINAL_STRETCH := 200.0
 const FINAL_MARGIN := 4.0
-const FINAL_MIN_PACE := 16.8
+const FINAL_MIN_PACE := 70.0 / 3.6
+const FINAL_SPEED := 150.0 / 3.6
 
 var game
 var events: Events
@@ -33,6 +37,9 @@ var final_time := -1.0
 var _orb: Node3D
 var _beam: MeshInstance3D
 var _orb_visual: Node3D
+var _orb_material: StandardMaterial3D
+var _orb_transition := 0.0
+var _beam_material: ShaderMaterial
 var _beam_light: OmniLight3D
 var _clones: Array[Rival] = []
 var _split_leg := -1
@@ -54,24 +61,35 @@ func configure(route, schedule: Events) -> void:
 	_build_orb()
 
 
+static func finale_impact_loss(speed: float) -> float:
+	var kmh := speed * 3.6
+	var below_120 := clampf(inverse_lerp(100.0, 120.0, kmh), 0.0, 1.0)
+	var above_120 := clampf(inverse_lerp(120.0, 150.0, kmh), 0.0, 1.0)
+	return (5.0 * below_120 + 10.0 * above_120) / 3.6
+
+
 func advance(delta: float) -> void:
 	var leg: int = game.stop_index
 	var current := events.for_leg(leg)
 	var leg_start: float = game._stop_distances[leg - 1] if leg > 0 else 0.0
-	if current != null and current.kind == Events.Kind.ORB:
-		var before := orb_active
-		orb_active = game.progress >= leg_start + 30.0 and game.progress < game._stop_distances[leg] - 25.0
-		if orb_active and not before:
-			game.dashboard.show_intro_prompt("ШАР РАСЧИЩАЕТ ДОРОГУ   [W] ГАЗ")
-		elif before and not orb_active:
-			game.dashboard.show_intro_prompt("")
-	else:
-		orb_active = false
-	_orb.visible = orb_active
-	if orb_active:
+	orb_active = current != null and current.kind == Events.Kind.ORB and leg < game._stop_distances.size()
+	orb_active = orb_active and game.progress >= leg_start + 30.0 and game.progress < game._stop_distances[leg] - ORB_EXIT_DISTANCE
+	_orb_transition = move_toward(_orb_transition, 1.0 if orb_active else 0.0, delta / ORB_TRANSITION_SECONDS)
+	_orb.visible = _orb_transition > 0.0
+	if _orb.visible:
+		var opacity := smoothstep(0.0, 1.0, _orb_transition)
+		var lift := (1.0 - opacity) * ORB_ASCENT
 		_orb.global_position = game.road.sample(game.progress + ORB_AHEAD).origin
 		_orb_visual.rotate_y(delta * 2.4)
-	game.traffic.absorb_in_beam(delta, _orb.global_position, BEAM_RADIUS if orb_active else 0.0,
+		_orb_visual.position.y = ORB_HEIGHT + lift
+		_orb_material.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED if _orb_transition == 1.0 else BaseMaterial3D.TRANSPARENCY_ALPHA
+		_orb_material.albedo_color.a = opacity
+		_beam_material.set_shader_parameter("strength", opacity)
+		_beam.scale.y = BEAM_HEIGHT + lift
+		_beam.position.y = _beam.scale.y * 0.5 + 0.05
+		_beam_light.light_energy = 1.3 * opacity
+	var beam_active := orb_active and _orb_transition >= 0.92
+	game.traffic.absorb_in_beam(delta, _orb.global_position, BEAM_RADIUS if beam_active else 0.0,
 		_orb_visual.global_position, game.road, game.progress)
 
 	if final_time >= 0.0:
@@ -163,6 +181,7 @@ func start_finale() -> void:
 	_final_entry_gap = INF
 	game.rival.at_platform = false
 	game.rival.travel_lane = game._meeting_lane()
+	game.rival.launch(FINAL_MIN_PACE)
 	_final_lane_wait = 1.8
 	game.cab.lane_shift_seconds = Cab.FINALE_LANE_SHIFT_SECONDS
 
@@ -186,7 +205,6 @@ func _start_split() -> void:
 		clone.progress = game.rival.progress
 		clone.place_on_road(game.road, 0.0)
 		_clones.append(clone)
-	game.dashboard.show_intro_prompt("СОПЕРНИК ЗАНЯЛ ВСЕ ПОЛОСЫ")
 
 
 func _advance_split(delta: float) -> void:
@@ -209,7 +227,6 @@ func _advance_split(delta: float) -> void:
 		for clone in _clones:
 			clone.queue_free()
 		_clones.clear()
-		game.dashboard.show_intro_prompt("")
 
 
 func _pose_split_vehicle(vehicle: Rival, spread: float, join: float, speed: float) -> void:
@@ -225,19 +242,21 @@ func _pace_finale(delta: float) -> void:
 	var remaining: float = game._finish_distance - game.progress
 	var final_stretch := remaining <= FINAL_STRETCH
 	if rival.time >= 0.0:
-		rival.progress = minf(rival.progress + Rival.CRUISE_SPEED * delta, game._finish_distance + 85.0)
+		var rollout_speed := move_toward(rival.current_speed(), Rival.CRUISE_SPEED, Rival.ACCELERATION * delta)
+		rival.progress = minf(rival.progress + rollout_speed * delta, game._finish_distance + 85.0)
 	elif not final_stretch:
 		var target_gap := sin(final_time * 0.62) * 8.5
 		var target: float = game.progress + target_gap
-		var step := clampf((target - rival.progress) * 2.5 * delta + game.speed * delta, 0.0, 31.0 * delta)
-		rival.progress = minf(maxf(previous, game.progress + 9.8), rival.progress + step)
+		var pace := clampf((target - rival.progress) * 2.5 + game.speed, FINAL_MIN_PACE, FINAL_SPEED)
+		var step := minf(pace, rival.current_speed() + Rival.ACCELERATION * delta) * delta
+		rival.progress += step
 	else:
 		if not is_finite(_final_entry_gap):
 			_final_entry_gap = rival.progress - game.progress
 		var lead := lerpf(_final_entry_gap, 2.5, smoothstep(0.0, 110.0, FINAL_STRETCH - remaining))
 		var gap := lerpf(-FINAL_MARGIN, lead, smoothstep(0.0, 90.0, remaining))
 		var correction: float = (game.progress + gap - rival.progress) * 1.8
-		var pace := clampf(game.speed + correction, FINAL_MIN_PACE, Rival.CRUISE_SPEED + 2.0)
+		var pace := clampf(game.speed + correction, FINAL_MIN_PACE, FINAL_SPEED)
 		rival.progress += move_toward(rival.current_speed(), pace, 2.8 * delta) * delta
 	if previous < game.progress and game._rival_overlaps_laterally(game.cab._lane_offset, rival.lateral, 0.0):
 		var clearance: float = game._rival_longitudinal_clearance(false, game.cab._lane_offset, rival.lateral, 0.0)
@@ -261,7 +280,10 @@ func _pace_finale(delta: float) -> void:
 			_final_lane_wait = 2.4
 			break
 	game._place_rival(delta)
-	if game.traffic.scatter_in_path(rival.progress, rival.lateral, rival.half_length, rival.half_width, rival) > 0:
+	var hits: int = game.traffic.scatter_in_path(rival.progress, rival.lateral, rival.half_length, rival.half_width, rival, rival.half_length)
+	if hits > 0:
+		var impact_speed := rival.current_speed()
+		rival.launch(maxf(0.0, impact_speed - finale_impact_loss(impact_speed) * hits))
 		game.audio.play(AudioEvents.Event.COLLISION)
 
 
@@ -277,11 +299,9 @@ func _build_orb() -> void:
 	var sphere := model.get_node("Icosphere") as MeshInstance3D
 	var bounds := ModelParts.model_bounds(model)
 	model.scale = Vector3.ONE * (2.0 * ORB_RADIUS / bounds.size.y)
-	ModelParts.paint(sphere, 0, Color("322353"))
+	_orb_material = ModelParts.paint(sphere, 0, Color("322353"))
 	_beam = MeshInstance3D.new()
 	_beam.name = "TractorBeam"
-	_beam.position.y = BEAM_HEIGHT * 0.5 + 0.05
-	_beam.scale.y = BEAM_HEIGHT
 	_beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var cone := CylinderMesh.new()
 	cone.height = 1.0
@@ -291,9 +311,9 @@ func _build_orb() -> void:
 	cone.cap_bottom = false
 	cone.cap_top = false
 	_beam.mesh = cone
-	var beam_material := ShaderMaterial.new()
-	beam_material.shader = ORB_BEAM
-	_beam.material_override = beam_material
+	_beam_material = ShaderMaterial.new()
+	_beam_material.shader = ORB_BEAM
+	_beam.material_override = _beam_material
 	_orb.add_child(_beam)
 	_beam_light = OmniLight3D.new()
 	_beam_light.position.y = 3.0

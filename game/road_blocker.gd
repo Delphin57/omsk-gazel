@@ -1,24 +1,25 @@
 extends Node3D
 
-const Blocks = preload("res://game/blocks.gd")
 const Cab = preload("res://game/cab.gd")
 const ModelParts = preload("res://game/model_parts.gd")
 const Road = preload("res://game/road.gd")
 const Traffic = preload("res://game/traffic.gd")
-const VehicleLights = preload("res://game/vehicle_lights.gd")
 const WheelRig = preload("res://game/wheel_rig.gd")
 const CAR_MODEL = preload("res://new_models/carr4 (2).fbx")
 
 enum Mode { OFF, APPROACH, BLOCKING, CLEARING }
 
-const SPEED_DIFFERENCE := 10.0 / 3.6
+const SLOW_SPEED := 65.0 / 3.6
+const FAST_SPEED := 86.0 / 3.6
+const PACE_PERIOD := 11.0
+const FREE_CRUISE_SPEED := 74.0 / 3.6
 const CLEAR_SPEED := 34.0
 const FOLLOW_DELAY := 0.48
 const ENGAGE_GAP := 31.0
 const MIN_ENGAGEMENT := 2.4
 const REACTION_SECONDS := 0.75
-const FOLLOW_BUFFER := 1.8
-const FOLLOW_COMFORT := 0.9
+const FOLLOW_BUFFER := 0.32
+const FOLLOW_COMFORT := 0.20
 const MIN_DISTANCE_SCALE := 1.0 - Road.ROAD_EDGE / Road.TURN_RADIUS
 const CLEAR_MERGE_SECONDS := 1.0
 const RIVAL_MERGE_GAP := 13.0
@@ -40,7 +41,6 @@ var _reaction_left := 0.0
 var _deferred_motion: Array[Vector2] = []
 var _follow_speed := 0.0
 var _follow_lateral := 0.0
-var _brake_lights: StandardMaterial3D
 var _wheels := WheelRig.new()
 
 
@@ -55,16 +55,7 @@ func _ready() -> void:
 			ModelParts.paint(mesh, 1, Color("e9debd"))
 		else:
 			ModelParts.paint(mesh, 0, Color("36332b"))
-	var headlights := VehicleLights.new()
-	model.add_child(headlights)
-	headlights.setup(bounds)
 	_wheels.bind(model)
-	_brake_lights = Blocks.material(Color("e64535"))
-	_brake_lights.emission_enabled = true
-	_brake_lights.emission = Color("ff392a")
-	for side in [-1.0, 1.0]:
-		var rear := Vector3(side * bounds.size.x * 0.36, bounds.size.y * 0.33, bounds.end.z + 0.035)
-		Blocks.box(model, "BrakeLamp", Vector3(bounds.size.x * 0.14, 0.12, 0.085), rear, _brake_lights)
 	hide()
 
 
@@ -105,11 +96,16 @@ func advance(delta: float, game, queue_taken: bool) -> void:
 			_exit_from = lateral
 			_exit_time = 0.0
 	_reaction_left = maxf(0.0, _reaction_left - delta)
-	_brake_lights.emission_energy_multiplier = lerpf(0.55, 2.45, _reaction_left / REACTION_SECONDS)
 	var next_x := _follow_lateral
 	var requested_speed := 7.0
 	if mode == Mode.BLOCKING:
-		requested_speed = maxf(0.0, _follow_speed - SPEED_DIFFERENCE)
+		var phase := fposmod(_engagement_time, PACE_PERIOD)
+		var surge := smoothstep(2.6, 4.0, phase) * (1.0 - smoothstep(5.8, 7.2, phase))
+		var pace := lerpf(SLOW_SPEED, FAST_SPEED, surge)
+		var pace_at_pedals := pace + minf(0.0, _follow_speed - FREE_CRUISE_SPEED)
+		var pull_ahead := 2.4 * _reaction_left / REACTION_SECONDS
+		var leash_speed := _follow_speed + (ENGAGE_GAP + 3.0 - gap) * 0.65
+		requested_speed = maxf(0.0, minf(pace_at_pedals + pull_ahead, leash_speed))
 	elif mode == Mode.CLEARING:
 		requested_speed = CLEAR_SPEED
 		_exit_time = minf(CLEAR_MERGE_SECONDS, _exit_time + delta)
@@ -145,13 +141,25 @@ func challenge(player_progress: float) -> bool:
 	return true
 
 
-func player_limit(player_progress: float, player_lateral: float) -> float:
+func player_limit(player_progress: float, player_lateral: float, road: Road) -> float:
 	if mode == Mode.OFF or progress < player_progress:
 		return INF
 	if mode == Mode.BLOCKING or absf(lateral - player_lateral) < Traffic.RIVAL_LATERAL_CLEARANCE:
-		# Use the tightest curve to keep the safe gap constant across bend boundaries.
-		var clearance := (Cab.FRONT_LENGTH + half_length + FOLLOW_BUFFER) / MIN_DISTANCE_SCALE
-		return progress - clearance
+		var clearance := Cab.FRONT_LENGTH + half_length + FOLLOW_BUFFER
+		var path_x := _road_lateral((player_lateral + lateral) * 0.5)
+		var front := road.sample(progress, path_x).origin
+		var near := clearance
+		if front.distance_to(road.sample(progress - near, path_x).origin) >= clearance - 0.001:
+			return progress - near
+		# Measure across the bend so the safe gap grows smoothly as the leader enters it.
+		var far := clearance / MIN_DISTANCE_SCALE
+		for sample in 9:
+			var middle := (near + far) * 0.5
+			if front.distance_to(road.sample(progress - middle, path_x).origin) < clearance:
+				near = middle
+			else:
+				far = middle
+		return progress - far
 	return INF
 
 

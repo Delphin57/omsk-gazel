@@ -6,7 +6,6 @@ const ModelParts = preload("res://game/model_parts.gd")
 const MINIBUS = preload("res://new_models/marchirutka_protivnik (2).fbx")
 const Road = preload("res://game/road.gd")
 const Cab = preload("res://game/cab.gd")
-const VehicleLights = preload("res://game/vehicle_lights.gd")
 const WheelRig = preload("res://game/wheel_rig.gd")
 const BusStop = preload("res://game/bus_stop.gd")
 const AudioEvents = preload("res://game/audio_events.gd")
@@ -51,7 +50,6 @@ var _rev_strength := 0.0
 var _platform_left := 0.0
 var _fade_surfaces: Array[FadeSurface] = []
 var _fading := false
-var _headlights: VehicleLights
 
 
 func _ready() -> void:
@@ -65,10 +63,6 @@ func _ready() -> void:
 	var bounds := ModelParts.model_bounds(model)
 	half_length = bounds.size.z * 0.5 - 0.10
 	half_width = bounds.size.x * 0.5 - 0.08
-	var headlights := VehicleLights.new()
-	_headlights = headlights
-	model.add_child(headlights)
-	headlights.setup(bounds)
 	_wheels.bind(model)
 	_horn = AudioEvents.spatial_horn(self, 0.84, 3.0)
 	_passing_sound.name = "PassingEngine"
@@ -117,7 +111,6 @@ func play_pass() -> void:
 
 func set_visual_alpha(alpha: float) -> void:
 	visible = alpha > 0.0
-	_headlights.set_beam_visible(alpha >= 0.5)
 	if alpha >= 1.0:
 		if _fading:
 			for surface in _fade_surfaces:

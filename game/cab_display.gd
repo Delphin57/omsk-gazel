@@ -27,6 +27,9 @@ var _marker := 0.0
 var _finish := false
 var _stop := 0
 var _status := ""
+var _departing := false
+var _stop_warning := false
+var _warning_lit := false
 
 
 func bind(model: Node3D, as_speedometer: bool) -> void:
@@ -66,7 +69,7 @@ func update_speed(speed: float) -> void:
 	_refresh()
 
 
-func update_position(progress: float, stop_index: int, status: String) -> void:
+func update_position(progress: float, stop_index: int, status: String, departing: bool, stop_warning: bool, warning_lit: bool) -> void:
 	var marker := 0.0
 	if not _distances.is_empty():
 		var index := 0
@@ -77,12 +80,16 @@ func update_position(progress: float, stop_index: int, status: String) -> void:
 		var fraction := clampf(inverse_lerp(start, end, progress), 0.0, 1.0)
 		marker = snappedf((index + fraction) * MAP_ROW_SPACING, 0.25)
 	var finish := stop_index >= _distances.size()
-	if _marker == marker and _stop == stop_index and _status == status and _finish == finish:
+	if _marker == marker and _stop == stop_index and _status == status and _finish == finish and _departing == departing and _stop_warning == stop_warning and _warning_lit == warning_lit:
 		return
 	_marker = marker
 	_stop = stop_index
 	_status = status
 	_finish = finish
+	_departing = departing
+	_stop_warning = stop_warning
+	_warning_lit = warning_lit
+	_map_feed.visible = not (departing or stop_warning)
 	_refresh()
 
 
@@ -104,6 +111,17 @@ func _draw() -> void:
 		_centered("КМ/Ч", 143, 19, MUTED)
 		return
 	draw_rect(Rect2(7, 7, 386, 266), LINE, false, 2.0)
+	if _departing:
+		_centered("ГОНИТЕ!", 168, 70, ACTIVE)
+		return
+	if _stop_warning:
+		_centered("ОСТАНОВКА", 102, 54, ACTIVE)
+		_centered(_names[_stop], 156, 34, LIGHT)
+		if _warning_lit:
+			draw_string(FONT, Vector2(102, 231), "!", HORIZONTAL_ALIGNMENT_LEFT, -1, 58, ACTIVE)
+		draw_line(Vector2(162, 211), Vector2(259, 211), ACTIVE, 9.0)
+		draw_polyline(PackedVector2Array([Vector2(234, 188), Vector2(259, 211), Vector2(234, 234)]), ACTIVE, 9.0)
+		return
 	draw_string(FONT, Vector2(18, 36), "МАРШРУТ", HORIZONTAL_ALIGNMENT_LEFT, -1, 28, LIGHT)
 	var cursor_y := MAP_FEED_TOP + MAP_CURSOR_Y
 	draw_colored_polygon(PackedVector2Array([Vector2(12, cursor_y - 8), Vector2(26, cursor_y), Vector2(12, cursor_y + 8)]), ACTIVE)
@@ -121,7 +139,7 @@ func _draw_map_feed() -> void:
 	for index in _names.size():
 		var color := ACTIVE if index == _stop else (MUTED if index < _stop else LIGHT)
 		_draw_stop(index + 1, _names[index], color)
-	_draw_stop(_names.size() + 1, "Финиш", ACTIVE if _finish else LIGHT)
+	_draw_stop(_names.size() + 1, "Конечная", ACTIVE if _finish else LIGHT)
 
 
 func _draw_stop(index: int, text_value: String, color: Color) -> void:
@@ -138,8 +156,10 @@ func _draw_fitted(canvas: Control, at: Vector2, text_value: String, font_size: i
 
 
 func _centered(text_value: String, baseline: float, font_size: int, color: Color) -> void:
-	var width := FONT.get_string_size(text_value, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
-	draw_string(FONT, Vector2((size.x - width) * 0.5, baseline), text_value, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, color)
+	var width := size.x - 36.0
+	var text_width := FONT.get_string_size(text_value, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+	var fitted_size := maxi(1, floori(font_size * width / text_width)) if text_width > width else font_size
+	draw_string(FONT, Vector2(18, baseline), text_value, HORIZONTAL_ALIGNMENT_CENTER, width, fitted_size, color)
 
 
 func _refresh() -> void:
