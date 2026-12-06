@@ -8,9 +8,11 @@ const AFTER_FINALE := preload("res://audio/new/posle_conechnoi.ogg")
 const AFTER_FINALE_REPLY := preload("res://audio/new/posle_pisle_conechoi.ogg")
 const FINISH := preload("res://audio/new/finish.ogg")
 const ROAD_VOLUME := 1.6 * 1.15
-const RADIO_GAIN := 1.20 / 1.15
-const FINALE_VOLUME := 1.4 * 1.30
-const FINISH_VOLUME := 1.15 * 1.30
+const START_GAIN := 2.0
+const DRIVING_GAIN := 1.20 * 1.30
+const RADIO_GAIN := 1.20 / 1.15 * 1.30
+const FINALE_VOLUME := 1.4 * 1.30 * 1.15
+const FINISH_VOLUME := 1.15 * 1.30 / 2.5
 const FINISH_FADE := 1.2
 
 var _road_mix := AudioStreamSynchronized.new()
@@ -40,11 +42,15 @@ func _ready() -> void:
 
 
 func _start_and_loop(loop_track: AudioStream) -> AudioStreamInteractive:
+	var countdown := AudioStreamSynchronized.new()
+	countdown.stream_count = 1
+	countdown.set_sync_stream(0, START)
+	countdown.set_sync_stream_volume(0, linear_to_db(START_GAIN))
 	var stream := AudioStreamInteractive.new()
 	stream.clip_count = 2
 	stream.set_clip_name(0, &"Countdown")
 	stream.set_clip_name(1, &"Route")
-	stream.set_clip_stream(0, START)
+	stream.set_clip_stream(0, countdown)
 	stream.set_clip_stream(1, loop_track)
 	stream.set_clip_auto_advance(0, AudioStreamInteractive.AUTO_ADVANCE_ENABLED)
 	stream.set_clip_auto_advance_next_clip(0, 1)
@@ -69,7 +75,7 @@ func start_countdown() -> void:
 func update_motion(delta: float, speed: float) -> void:
 	var driving := smoothstep(0.1, 0.8, speed)
 	_driving_mix = move_toward(_driving_mix, driving, delta / 0.65)
-	_road_mix.set_sync_stream_volume(0, linear_to_db(maxf(0.0001, _driving_mix)))
+	_road_mix.set_sync_stream_volume(0, linear_to_db(maxf(0.0001, _driving_mix * DRIVING_GAIN)))
 	_road_mix.set_sync_stream_volume(1, linear_to_db(maxf(0.0001, (1.0 - _driving_mix) * RADIO_GAIN)))
 
 

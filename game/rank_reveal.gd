@@ -1,85 +1,68 @@
 extends Control
 
-const EXPLOSION_SHEET = preload("res://textures/finale_explosion.png")
-const COLORS: Array[Color] = [
-	Color("b6b8c5"), Color("459dff"), Color("29ff75"), Color("ffab0c"), Color("ff4429"),
-]
-const CUES: Array[AudioStream] = [
-	null, preload("res://audio/rank_c.wav"), preload("res://audio/rank_b.wav"),
-	preload("res://audio/rank_a.wav"), preload("res://audio/rank_s.wav"),
-]
+const ResultsLine = preload("res://game/results_line.gd")
+const COLORS := {
+	"D": Color("999999"),
+	"C": Color("00d9ff"),
+	"B": Color("33ff33"),
+	"A": Color("bf2eff"),
+	"S": Color.YELLOW,
+}
+const BADGE_SIZE := Vector2(400, 370)
+const REVEAL_CENTER := Vector2(640, 350)
+const DOCK_CENTER := Vector2(981, 373)
 
-var _tier := 0
-var _phase := 1.0
-var _center := Vector2.ZERO
+var _glow := TextureRect.new()
+var _glyph := ResultsLine.new()
+var _caption := ResultsLine.new()
 
 
-func reveal(badge: Label, tier: int) -> void:
-	_tier = tier
-	badge.add_theme_color_override("font_color", COLORS[tier])
-	badge.add_theme_color_override("font_outline_color", Color("24202b"))
-	badge.add_theme_constant_override("outline_size", 4)
-	if tier == 0:
+func _ready() -> void:
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	size = BADGE_SIZE
+	pivot_offset = size * 0.5
+	var gradient := Gradient.new()
+	gradient.offsets = PackedFloat32Array([0.0, 0.26, 0.64, 1.0])
+	gradient.colors = PackedColorArray([
+		Color(1, 1, 1, 0.42), Color(1, 1, 1, 0.24), Color(1, 1, 1, 0.06), Color(1, 1, 1, 0),
+	])
+	var texture := GradientTexture2D.new()
+	texture.width = 256
+	texture.height = 256
+	texture.fill = GradientTexture2D.FILL_RADIAL
+	texture.fill_from = Vector2(0.5, 0.5)
+	texture.fill_to = Vector2(1.0, 0.5)
+	texture.gradient = gradient
+	_glow.texture = texture
+	_glow.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_glow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_glow.size = Vector2(348, 348)
+	_glow.position = (size - _glow.size) * 0.5
+	add_child(_glow)
+	_caption.position = Vector2(60, 35)
+	_caption.size = Vector2(280, 44)
+	_caption.configure("РАНГ", 29, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, 1.33)
+	add_child(_caption)
+	_glyph.position = Vector2(55, 75)
+	_glyph.size = Vector2(290, 235)
+	_glyph.configure("", 214, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, 4.07)
+	add_child(_glyph)
+	hide()
+
+
+func set_rank(value: String) -> void:
+	_glow.modulate = COLORS[value]
+	_glyph.set_text(value)
+
+
+func animate(age: float) -> void:
+	if age < 0.0:
+		hide()
 		return
-	_center = badge.position + Vector2(badge.size.x - 42.0, badge.size.y * 0.55)
-	_phase = 0.0
-	badge.pivot_offset = Vector2(badge.size.x, badge.size.y * 0.5)
-	badge.scale = Vector2.ONE * (0.74 if tier <= 2 else 1.44)
-	badge.modulate.a = 0.55
-	var effect := create_tween().set_parallel(true)
-	effect.tween_property(badge, "scale", Vector2.ONE, 0.52).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	effect.tween_property(badge, "modulate:a", 1.0, 0.22)
-	effect.tween_method(_animate, 0.0, 1.0, 0.30 + 0.21 * tier)
-	if DisplayServer.get_name() != "headless":
-		var cue := AudioStreamPlayer.new()
-		cue.stream = CUES[tier]
-		cue.volume_db = -4.0
-		cue.finished.connect(cue.queue_free)
-		add_child(cue)
-		cue.play()
-	if tier == 4:
-		_burst()
-
-
-func _animate(phase: float) -> void:
-	_phase = phase
-	queue_redraw()
-
-
-func _draw() -> void:
-	if _tier == 0 or _phase >= 1.0:
-		return
-	var speed := 1.0 - pow(1.0 - _phase, 2.5)
-	var radius := lerpf(14.0, 24.0 + _tier * 19.0, speed)
-	var color := COLORS[_tier]
-	color.a = (1.0 - _phase) * (0.42 if _tier < 3 else 0.78)
-	draw_arc(_center, radius, 0.0, TAU, 30, color, 2.0 + _tier * 0.65)
-	if _tier >= 3:
-		draw_arc(_center, radius * 0.72, 0.0, TAU, 28, color, 1.5)
-	for index in _tier * 6:
-		var ray := Vector2.from_angle(index * TAU / (_tier * 6.0))
-		var reach := radius * (0.74 + 0.28 * sin(index * 17.0))
-		var length := (5.0 + 3.0 * _tier) * (1.0 - _phase)
-		draw_line(_center + ray * reach, _center + ray * (reach + length), color, 2.0)
-
-
-func _burst() -> void:
-	var frames := SpriteFrames.new()
-	frames.set_animation_loop(&"default", false)
-	frames.set_animation_speed(&"default", 14)
-	for index in 6:
-		var tile := AtlasTexture.new()
-		tile.atlas = EXPLOSION_SHEET
-		tile.region = Rect2(index % 3 * 80, floori(index / 3.0) * 80, 80, 80)
-		frames.add_frame(&"default", tile)
-	for index in 6:
-		var sprite := AnimatedSprite2D.new()
-		sprite.sprite_frames = frames
-		sprite.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-		var direction := Vector2.from_angle(index * TAU / 6.0)
-		sprite.position = _center + direction * (39.0 if index % 2 == 0 else 66.0)
-		sprite.scale = Vector2.ONE * (1.4 if index % 2 == 0 else 1.1)
-		add_child(sprite)
-		sprite.animation_finished.connect(sprite.queue_free)
-		sprite.create_tween().tween_property(sprite, "position", sprite.position + direction * 34.0, 0.44)
-		sprite.play(&"default", 1.0 - index * 0.05)
+	show()
+	var settle := smoothstep(0.63, 1.40, age)
+	position = REVEAL_CENTER.lerp(DOCK_CENTER, settle) - pivot_offset
+	scale = Vector2.ONE * lerpf(2.05, 1.0, settle)
+	modulate.a = lerpf(0.22, 1.0, smoothstep(0.0, 0.18, age))
+	_glyph.animate(age)
+	_caption.animate(age)

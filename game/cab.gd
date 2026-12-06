@@ -32,6 +32,9 @@ const WINDSHIELD_HINT_POSITION := Vector3(-0.56, 2.00, -2.36)
 const BOARDING_DIP_SECONDS := 0.32
 const BOARDING_DIP_ANGLE := deg_to_rad(1.9)
 const BOARDING_DIP_DROP := 0.025
+const CAMERA_MOTION_RESPONSE := 8.0
+const IMPACT_SPRING_RATE := 14.0
+const IMPACT_IMPULSE := 26.0
 
 @export_range(0.0, 2.0) var engine_vibration := 1.0
 
@@ -67,13 +70,14 @@ var _door_open := false
 var _motion_time := 0.0
 var _engine_pitch := 0.0
 var _boarding_dip_time := BOARDING_DIP_SECONDS
+var _shake_target := 0.0
 var _shake_strength := 0.0
 var _camera_effects := VisualEffects.new()
 var _camera_preview := -1.0
 var _shake_time := 0.0
 var _sway_time := 0.0
-var _impact_time := 0.0
-var _impact_strength := 0.0
+var _impact_offset := 0.0
+var _impact_velocity := 0.0
 var _horn_held := false
 var _horn_reply_remaining := 0.0
 var headlights := VehicleLights.new()
@@ -130,8 +134,8 @@ func _add_hint_marker(marker_name: String, local_position: Vector3) -> Marker3D:
 
 
 func impact(strength: float) -> void:
-	_impact_time = 0.0
-	_impact_strength = maxf(_impact_strength, clampf(strength, 0.0, 1.0))
+	var impulse := clampf(strength, 0.0, 1.0) * IMPACT_IMPULSE
+	_impact_velocity = minf(_impact_velocity + impulse, IMPACT_IMPULSE)
 
 
 func apply_camera_effects(effects: VisualEffects, preview_speed: float) -> void:
@@ -208,6 +212,7 @@ func play_horn_reply(duration: float) -> void:
 
 func _process(delta: float) -> void:
 	_motion_time += delta
+	_shake_strength = lerpf(_shake_strength, _shake_target, 1.0 - exp(-CAMERA_MOTION_RESPONSE * delta))
 	var vibration := lerpf(0.28, 1.0, _shake_strength) * engine_vibration
 	_boarding_dip_time = minf(BOARDING_DIP_SECONDS, _boarding_dip_time + delta)
 	var dip := boarding_dip(_boarding_dip_time / BOARDING_DIP_SECONDS)
@@ -222,9 +227,12 @@ func _process(delta: float) -> void:
 	_sway.position.y = cos(_sway_time * 2.45) * 0.008 * sway_amount
 	_sway.rotation.z = sin(_sway_time * 1.85 + 0.7) * 0.007 * sway_amount
 	var shake := speed_motion * _camera_effects.camera_shake
-	_impact_time += delta
-	_impact_strength = move_toward(_impact_strength, 0.0, delta * 2.8)
-	var kick := cos(_impact_time * 36.0) * _impact_strength * _camera_effects.impact_shake
+	# Integrate the critically damped spring at the render frame rate.
+	var spring := _impact_velocity + _impact_offset * IMPACT_SPRING_RATE
+	var decay := exp(-IMPACT_SPRING_RATE * delta)
+	_impact_offset = (_impact_offset + spring * delta) * decay
+	_impact_velocity = (_impact_velocity - spring * IMPACT_SPRING_RATE * delta) * decay
+	var kick := _impact_offset * _camera_effects.impact_shake
 	_camera.h_offset = sin(_shake_time * 25.0) * 0.008 * shake + kick * 0.027
 	_camera.v_offset = (sin(_shake_time * 34.0) + 0.3 * cos(_shake_time * 47.0)) * 0.010 * shake + kick * 0.032
 	_camera.rotation.z = sin(_shake_time * 22.0) * 0.003 * shake + kick * 0.019
@@ -251,7 +259,7 @@ func power_display(speedometer: bool) -> void:
 
 
 func update_displays(speed: float, progress: float, stop_index: int, status: String, departing: bool, stop_warning: bool, warning_lit: bool) -> void:
-	_shake_strength = smoothstep(0.0, 24.0, speed)
+	_shake_target = smoothstep(0.0, 24.0, speed)
 	_speedometer.update_speed(speed)
 	_route_display.update_position(progress, stop_index, status, departing, stop_warning, warning_lit)
 

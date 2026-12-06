@@ -59,7 +59,7 @@ func handle_input(event: InputEvent) -> void:
 		game.cab.look(event.screen_relative)
 		_manual_look_left = MANUAL_LOOK_SECONDS
 	if event.is_action_pressed("honk"):
-		game._set_player_horn(true)
+		game._honk()
 		if stage == Stage.BOARDING:
 			_honks += 1
 			_platform.boost_service()

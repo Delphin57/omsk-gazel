@@ -152,8 +152,8 @@ func challenge(driver_progress: float, driver_lateral: float, front_length: floa
 			or absf(lateral - _road_lateral(driver_lateral)) >= Traffic.RIVAL_LATERAL_CLEARANCE):
 		return false
 	reaction_count += 1
-	if _reaction_left == 0.0 and not _horn.playing and DisplayServer.get_name() != "headless":
-		_horn.play()
+	if _reaction_left == 0.0 and not _horn.playing:
+		AudioEvents.play_effect(_horn)
 	_reaction_left = REACTION_SECONDS
 	return true
 

@@ -1,13 +1,9 @@
 extends CanvasLayer
 
 const OSD_FONT = preload("res://fonts/vcrosdmonorus_vhsicons.ttf")
-const RankReveal = preload("res://game/rank_reveal.gd")
-const RANKS := ["D", "C", "B", "A", "S"]
+const RaceResults = preload("res://game/race_results.gd")
 
 const PAPER := Color.WHITE
-const MUTED := Color("8bff62")
-const AMBER := Color("ffae00")
-const TRACK := Color("414b49")
 
 var _root := Control.new()
 var _race_clock: Label
@@ -17,15 +13,7 @@ var _cabin_hint: Label
 var _cabin_camera: Camera3D
 var _cabin_anchor: Marker3D
 var _countdown: Label
-var _results: Panel
-var _result_title: Label
-var _result_player_points: Label
-var _result_player_time: Label
-var _result_rival_points: Label
-var _result_rival_status: Label
-var _result_rank: Label
-var _result_delivered: Label
-var _rank_reveal := RankReveal.new()
+var _results := RaceResults.new()
 
 
 func _ready() -> void:
@@ -34,8 +22,11 @@ func _ready() -> void:
 	add_child(_root)
 	_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_build_header()
-	_build_race_panels()
 	_build_intro()
+	_results.name = "RaceResults"
+	_results.z_index = 3
+	_root.add_child(_results)
+	_results.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 
 func _process(_delta: float) -> void:
@@ -89,19 +80,13 @@ func _position_cabin_hint() -> void:
 		_cabin_hint.position = point - Vector2(_cabin_hint.size.x * 0.5, _cabin_hint.size.y + 12.0)
 
 
-func show_finish(score: int, elapsed: float, rival_score: int, rival_time: float, delivered: int) -> void:
-	var first_show := not _results.visible
-	_results.show()
-	_result_player_points.text = "%d очк." % score
-	_result_player_time.text = _format_time(elapsed)
-	_result_rival_points.text = "%d очк." % rival_score
-	_result_rival_status.text = "В пути" if rival_time < 0.0 else _format_time(rival_time)
-	_result_title.text = "ПЕРВЫЙ" if rival_time < 0.0 or elapsed < rival_time else "ВТОРОЙ"
-	var rank := rank_for_score(score)
-	_result_rank.text = "РАНГ " + rank
-	if first_show:
-		_rank_reveal.reveal(_result_rank, RANKS.find(rank))
-	_result_delivered.text = "ДОВЕЗЛИ %d ПАСС." % delivered
+func show_finish(score: int, elapsed: float, rival_score: int, rival_time: float,
+		delivered: int, cars_hit: int, horn_presses: int) -> void:
+	if not _results.visible:
+		var first := rival_time < 0.0 or elapsed < rival_time
+		_results.begin(first, _format_time(elapsed), PackedInt32Array([cars_hit, delivered, horn_presses, score]),
+			rank_for_score(score))
+	_results.update_rival(rival_score, "В ПУТИ" if rival_time < 0.0 else _format_time(rival_time))
 
 
 static func rank_for_score(score: int) -> String:
@@ -128,28 +113,6 @@ func _build_header() -> void:
 	_race_clock.add_theme_constant_override("outline_size", 4)
 	_race_clock.add_theme_color_override("font_outline_color", Color("171b1b"))
 
-func _build_race_panels() -> void:
-	_results = _panel(Vector2(0.5, 0.5), Rect2(-244, -163, 488, 326))
-	_results.z_index = 2
-	_label(_results, "ИТОГ ЗАЕЗДА", Rect2(24, 17, 440, 26), 16, AMBER)
-	_result_title = _label(_results, "", Rect2(24, 46, 440, 48), 32, PAPER)
-	_bar(_results, Rect2(24, 106, 440, 1), TRACK)
-	_label(_results, "СЧЁТ", Rect2(174, 121, 130, 21), 15, MUTED, HORIZONTAL_ALIGNMENT_RIGHT)
-	_label(_results, "ВРЕМЯ", Rect2(324, 121, 140, 21), 15, MUTED, HORIZONTAL_ALIGNMENT_RIGHT)
-	_label(_results, "Вы", Rect2(24, 146, 136, 35), 23, PAPER)
-	_label(_results, "Соперник", Rect2(24, 187, 136, 35), 23, MUTED)
-	_result_player_points = _label(_results, "", Rect2(174, 146, 130, 35), 23, PAPER, HORIZONTAL_ALIGNMENT_RIGHT)
-	_result_player_time = _label(_results, "", Rect2(324, 146, 140, 35), 23, PAPER, HORIZONTAL_ALIGNMENT_RIGHT)
-	_result_rival_points = _label(_results, "", Rect2(174, 187, 130, 35), 23, MUTED, HORIZONTAL_ALIGNMENT_RIGHT)
-	_result_rival_status = _label(_results, "", Rect2(324, 187, 140, 35), 17, MUTED, HORIZONTAL_ALIGNMENT_RIGHT)
-	_rank_reveal.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_results.add_child(_rank_reveal)
-	_result_rank = _label(_results, "", Rect2(312, 49, 152, 40), 27, AMBER, HORIZONTAL_ALIGNMENT_RIGHT)
-	_result_delivered = _label(_results, "", Rect2(24, 226, 440, 28), 21, PAPER)
-	_label(_results, "R  -  Новый заезд", Rect2(24, 283, 440, 23), 16, MUTED)
-	_results.hide()
-
-
 func _build_intro() -> void:
 	_intro_fade = _bar(_root, Rect2(), Color.BLACK)
 	_intro_fade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -172,30 +135,6 @@ func _intro_label(anchor: Vector2, bounds: Rect2, font_size: int) -> Label:
 	label.add_theme_color_override("font_outline_color", Color("171b1b"))
 	label.hide()
 	return label
-
-
-func _panel(anchor: Vector2, bounds: Rect2) -> Panel:
-	var panel := Panel.new()
-	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_root.add_child(panel)
-	panel.anchor_left = anchor.x
-	panel.anchor_right = anchor.x
-	panel.anchor_top = anchor.y
-	panel.anchor_bottom = anchor.y
-	panel.offset_left = bounds.position.x
-	panel.offset_top = bounds.position.y
-	panel.offset_right = bounds.end.x
-	panel.offset_bottom = bounds.end.y
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.07, 0.085, 0.085, 0.91)
-	style.border_color = Color(0.53, 0.59, 0.55, 0.66)
-	style.anti_aliasing = false
-	style.shadow_color = Color(0, 0, 0, 0.4)
-	style.shadow_offset = Vector2(2, 2)
-	style.shadow_size = 3
-	style.set_border_width_all(1)
-	panel.add_theme_stylebox_override("panel", style)
-	return panel
 
 
 func _label(

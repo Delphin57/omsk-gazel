@@ -5,14 +5,19 @@ signal queue_collected(stop_index: int, boarded: int, exited: int)
 const ModelParts = preload("res://game/model_parts.gd")
 const MINIBUS = preload("res://new_models/marchirutka_protivnik (2).fbx")
 const IDLE_SOUND = preload("res://audio/new/dvigotel_protivnika_stoit.ogg")
+const DRIVING_SOUND = preload("res://audio/new/dvig_final_.ogg")
 const REV_SOUND = preload("res://audio/new/gaz_protivnik.ogg")
 const PASS_SOUND = preload("res://audio/new/zvuk_pronosa.ogg")
 const REV_GAIN := 0.40
+const FINALE_REV_GAIN := REV_GAIN / 2.0
+const DRIVING_GAIN := 0.25
+const FINALE_DRIVING_GAIN := 0.50
 const Road = preload("res://game/road.gd")
 const Cab = preload("res://game/cab.gd")
 const WheelRig = preload("res://game/wheel_rig.gd")
 const BusStop = preload("res://game/bus_stop.gd")
 const AudioEvents = preload("res://game/audio_events.gd")
+const RivalRockets = preload("res://game/rival_rockets.gd")
 
 const LANE := 2
 const CRUISE_SPEED := 20.0
@@ -43,15 +48,20 @@ var traffic_limit := INF
 var half_length := 0.0
 var half_width := 0.0
 var drift_yaw := 0.0
+var in_finale := false
 
 var _speed := 0.0
 var _horn: AudioStreamPlayer3D
 var _passing_sound: AudioStreamPlayer3D
 var _idle_sound: AudioStreamPlayer3D
+var _driving_sound: AudioStreamPlayer3D
 var _rev_sound: AudioStreamPlayer3D
 var _idle_gain := 0.0
+var _driving_mix := 0.0
 var _rev_gain := 0.0
+var _rev_sample_gain := REV_GAIN
 var _model: Node3D
+var _rockets: RivalRockets
 var _wheels := WheelRig.new()
 var _wheel_progress := -19.0
 var _motion_time := 0.0
@@ -77,6 +87,7 @@ func _ready() -> void:
 	_horn = AudioEvents.spatial_horn(self, 0.84, 3.0, AudioEvents.RIVAL_HORN)
 	_passing_sound = _engine_sound("PassingEngine", PASS_SOUND, 1.0, 55.0)
 	_idle_sound = _engine_sound("IdleEngine", IDLE_SOUND, -80.0, 39.0)
+	_driving_sound = _engine_sound("DrivingEngine", DRIVING_SOUND, -80.0, 55.0)
 	_rev_sound = _engine_sound("RevEngine", REV_SOUND, -80.0, 55.0)
 	position.x = Road.lane_center(LANE)
 	position.z = -progress
@@ -89,7 +100,7 @@ func _engine_sound(player_name: String, sample: AudioStream, volume_db: float, r
 	player.unit_size = 16.0
 	player.max_distance = reach
 	player.volume_db = volume_db
-	add_child(player)
+	AudioEvents.add_effect_player(self, player)
 	return player
 
 
@@ -110,10 +121,13 @@ func _process(delta: float) -> void:
 
 
 func _mix_engine(delta: float) -> void:
-	var stopped := is_visible_in_tree() and not _fading and _speed < 0.45
+	if not AudioEvents.effects_enabled():
+		return
+	var audible := is_visible_in_tree() and not _fading
+	var stopped := audible and _speed < 0.45
 	var revving := stopped and _rev_sound.playing
 	_rev_gain = move_toward(_rev_gain, 1.0 if revving else 0.0, delta * 4.0)
-	_rev_sound.volume_db = linear_to_db(maxf(0.0001, _rev_gain * REV_GAIN))
+	_rev_sound.volume_db = linear_to_db(maxf(0.0001, _rev_gain * _rev_sample_gain))
 	if _rev_sound.playing and not revving and _rev_gain == 0.0:
 		_rev_sound.stop()
 	var idle := stopped and not revving
@@ -123,14 +137,24 @@ func _mix_engine(delta: float) -> void:
 	_idle_sound.volume_db = linear_to_db(maxf(0.0001, _idle_gain))
 	if not idle and _idle_gain == 0.0:
 		_idle_sound.stop()
+	var driving := audible and not stopped
+	if driving and not _driving_sound.playing:
+		_driving_sound.play()
+	var driving_target := smoothstep(0.45, 3.5, _speed) if driving else 0.0
+	_driving_mix = move_toward(_driving_mix, driving_target, delta * 4.0)
+	var driving_gain := FINALE_DRIVING_GAIN if in_finale else DRIVING_GAIN
+	_driving_sound.volume_db = linear_to_db(maxf(0.0001, _driving_mix * driving_gain))
+	if _driving_sound.playing and not driving and _driving_mix == 0.0:
+		_driving_sound.stop()
 
 
 func rev(intensity: float) -> void:
 	_rev_strength = intensity
 
 
-func play_rev() -> void:
-	if not _rev_sound.playing:
+func play_rev(finale_signal: bool = false) -> void:
+	_rev_sample_gain = FINALE_REV_GAIN if finale_signal else REV_GAIN
+	if AudioEvents.effects_enabled() and not _rev_sound.playing:
 		_rev_sound.play()
 		rev(0.9)
 
@@ -140,18 +164,32 @@ func launch(speed: float) -> void:
 	_rev_strength = 0.0
 
 
+func start_finale() -> void:
+	in_finale = true
+	if _rockets == null:
+		_rockets = RivalRockets.new()
+		_rockets.name = "RocketEngines"
+		_model.add_child(_rockets)
+
+
+func deploy_rockets() -> void:
+	_rockets.deploy()
+
+
+func stop_rocket_exhaust() -> void:
+	_rockets.stop_exhaust()
+
+
 func current_speed() -> float:
 	return _speed
 
 
 func honk() -> void:
-	if DisplayServer.get_name() != "headless":
-		_horn.play()
+	AudioEvents.play_effect(_horn)
 
 
 func play_pass() -> void:
-	if DisplayServer.get_name() != "headless":
-		_passing_sound.play()
+	AudioEvents.play_effect(_passing_sound)
 
 
 func set_visual_alpha(alpha: float) -> void:

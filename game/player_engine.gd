@@ -5,13 +5,12 @@ const LOW := preload("res://audio/new/dvig1.ogg")
 const MEDIUM := preload("res://audio/new/dvig2.ogg")
 const HIGH := preload("res://audio/new/dvig3.ogg")
 const ENGINE_VOLUME := 1.15
-const IDLE_GAIN := 1.10
-const DRIVING_GAIN := 1.20
+const IDLE_GAIN := 1.10 / 1.2
+const DRIVING_GAIN := 2.34 / 1.25
 const MIX_SECONDS := 0.35
 
 var _loops := AudioStreamSynchronized.new()
 var _gears := PackedFloat32Array([1.0, 0.0, 0.0, 0.0])
-var _finished := false
 
 
 func _ready() -> void:
@@ -27,8 +26,6 @@ func _ready() -> void:
 
 
 func update_motion(delta: float, speed: float, speed_limit: float) -> void:
-	if _finished:
-		return
 	var fraction := clampf(speed / speed_limit, 0.0, 1.0)
 	var moving := smoothstep(0.1, 1.4, speed)
 	var middle := smoothstep(0.24, 0.57, fraction)
@@ -38,10 +35,3 @@ func update_motion(delta: float, speed: float, speed_limit: float) -> void:
 		_gears[index] = move_toward(_gears[index], target[index], delta / MIX_SECONDS)
 		var gain := IDLE_GAIN if index == 0 else DRIVING_GAIN
 		_loops.set_sync_stream_volume(index, linear_to_db(maxf(0.0001, _gears[index] * gain)))
-
-
-func fade_at_finish() -> void:
-	_finished = true
-	var fade := create_tween()
-	fade.tween_property(self, "volume_linear", 0.0, 0.65)
-	fade.tween_callback(stop)

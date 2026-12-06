@@ -28,6 +28,12 @@ const FINAL_STRETCH := 200.0
 const FINAL_MARGIN := 4.0
 const FINAL_MIN_PACE := 70.0 / 3.6
 const FINAL_SPEED := 150.0 / 3.6
+const ROCKET_DEPLOY_GAP := 7.0
+const ROCKET_PASS_SPEED := 195.0 / 3.6
+const ROCKET_ACCELERATION := 16.0
+const ROCKET_LEAD := 16.0
+const ROCKET_EXHAUST_CUTOFF_DISTANCE := 120.0
+const THROTTLE_GRACE := 2.0
 
 var game
 var events: Events
@@ -49,7 +55,9 @@ var _split_played := false
 var _split_repositioned := false
 var _final_lane_direction := -1
 var _final_lane_wait := 0.0
-var _final_entry_gap := INF
+var _rockets_deployed := false
+var _rocket_passing := false
+var _throttle_released := 0.0
 
 
 func configure(route, schedule: Events) -> void:
@@ -75,8 +83,11 @@ func advance(delta: float) -> void:
 	orb_active = current != null and current.kind == Events.Kind.ORB and leg < game._stop_distances.size()
 	orb_active = orb_active and game.progress >= leg_start + 30.0 and game.progress < game._stop_distances[leg] - ORB_EXIT_DISTANCE
 	_orb_transition = move_toward(_orb_transition, 1.0 if orb_active else 0.0, delta / ORB_TRANSITION_SECONDS)
+	var was_visible := _orb.visible
 	_orb.visible = _orb_transition > 0.0
 	if _orb.visible:
+		if not was_visible:
+			game.audio.play(AudioEvents.Event.ORB_APPEAR)
 		var opacity := smoothstep(0.0, 1.0, _orb_transition)
 		var lift := (1.0 - opacity) * ORB_ASCENT
 		_orb.global_position = game.road.sample(game.progress + ORB_AHEAD).origin
@@ -122,10 +133,34 @@ func advance_rival(delta: float) -> bool:
 		return true
 	if game.stop_index == _split_leg and not _split_played:
 		return _approach_split(delta)
-	if final_time >= 0.0 and not game._rival_catching_up:
-		_pace_finale(delta)
-		return true
-	return false
+	if final_time < 0.0:
+		return false
+	_track_finale_throttle(delta)
+	if game._rival_catching_up and not _rockets_deployed:
+		return false
+	var gap: float = game.progress - game.rival.progress
+	if not _rockets_deployed and game.phase == game.Phase.DRIVING and game.rival.time < 0.0 and gap >= ROCKET_DEPLOY_GAP:
+		_rockets_deployed = true
+		_rocket_passing = true
+		game.rival.deploy_rockets()
+	_pace_finale(delta)
+	return true
+
+
+func _track_finale_throttle(delta: float) -> void:
+	if final_time == 0.0 or _throttle_released >= THROTTLE_GRACE:
+		return
+	var driving_time := delta
+	if game.finish_time >= 0.0:
+		driving_time = clampf(game.finish_time - (game.elapsed - delta), 0.0, delta)
+	if driving_time == 0.0:
+		return
+	if Input.is_action_pressed("accelerate") and not Input.is_action_pressed("decelerate"):
+		_throttle_released = 0.0
+	else:
+		_throttle_released += driving_time
+		if _throttle_released >= THROTTLE_GRACE - 0.000001:
+			_throttle_released = THROTTLE_GRACE
 
 
 func _approach_split(delta: float) -> bool:
@@ -178,7 +213,7 @@ func _split_passing_lane() -> int:
 
 func start_finale() -> void:
 	final_time = 0.0
-	_final_entry_gap = INF
+	game.rival.start_finale()
 	game.rival.at_platform = false
 	game.rival.travel_lane = game._meeting_lane()
 	game.rival.launch(FINAL_MIN_PACE)
@@ -241,33 +276,50 @@ func _pace_finale(delta: float) -> void:
 	var rival: Rival = game.rival
 	var previous := rival.progress
 	var remaining: float = game._finish_distance - game.progress
+	var gap: float = rival.progress - game.progress
 	var final_stretch := remaining <= FINAL_STRETCH
+	var lost_throttle := _throttle_released >= THROTTLE_GRACE
 	if rival.time >= 0.0:
 		var rollout_speed := move_toward(rival.current_speed(), Rival.CRUISE_SPEED, Rival.ACCELERATION * delta)
 		rival.progress = minf(rival.progress + rollout_speed * delta, game._finish_distance + 85.0)
-	elif not final_stretch:
-		var target_gap := sin(final_time * 0.62) * 8.5
-		var target: float = game.progress + target_gap
-		var pace := clampf((target - rival.progress) * 2.5 + game.speed, FINAL_MIN_PACE, FINAL_SPEED)
-		var step := minf(pace, rival.current_speed() + Rival.ACCELERATION * delta) * delta
-		rival.progress += step
 	else:
-		if not is_finite(_final_entry_gap):
-			_final_entry_gap = rival.progress - game.progress
-		var lead := lerpf(_final_entry_gap, 2.5, smoothstep(0.0, 110.0, FINAL_STRETCH - remaining))
-		var gap := lerpf(-FINAL_MARGIN, lead, smoothstep(0.0, 90.0, remaining))
-		var correction: float = (game.progress + gap - rival.progress) * 1.8
-		var pace := clampf(game.speed + correction, FINAL_MIN_PACE, FINAL_SPEED)
-		rival.progress += move_toward(rival.current_speed(), pace, 2.8 * delta) * delta
+		_rocket_passing = _rocket_passing and gap < ROCKET_LEAD
+		if remaining <= ROCKET_EXHAUST_CUTOFF_DISTANCE and _rockets_deployed and not _rocket_passing and not lost_throttle:
+			rival.stop_rocket_exhaust()
+		var target_gap := ROCKET_LEAD if _rockets_deployed else sin(final_time * 0.62) * 8.5
+		target_gap = lerpf(-FINAL_MARGIN, target_gap, smoothstep(25.0, FINAL_STRETCH, remaining))
+		var release := smoothstep(0.0, THROTTLE_GRACE, _throttle_released)
+		target_gap = lerpf(target_gap, ROCKET_LEAD, release)
+		var powered := _rockets_deployed or lost_throttle
+		var speed_limit := ROCKET_PASS_SPEED if powered else FINAL_SPEED
+		var pace := clampf(game.speed + (target_gap - gap) * 1.8, FINAL_MIN_PACE, speed_limit)
+		if _rocket_passing:
+			pace = ROCKET_PASS_SPEED
+		if _throttle_released > 0.0 and not lost_throttle:
+			# Ease toward the gate while the player can still get back on the gas.
+			var decision_time := THROTTLE_GRACE - _throttle_released + delta
+			var distance_to_gate: float = game._finish_distance - rival.progress
+			pace = minf(pace, distance_to_gate / decision_time)
+		var speed := minf(pace, rival.current_speed() + Rival.ACCELERATION * delta)
+		if powered:
+			speed = move_toward(rival.current_speed(), pace, ROCKET_ACCELERATION * delta)
+		rival.progress += speed * delta
 	if previous < game.progress and game._rival_overlaps_laterally(game.cab._lane_offset, rival.lateral, 0.0):
 		var clearance: float = game._rival_longitudinal_clearance(false, game.cab._lane_offset, rival.lateral, 0.0)
 		rival.progress = minf(rival.progress, maxf(previous, game.progress - clearance))
 	rival.launch(maxf(0.0, rival.progress - previous) / delta)
+	# A short lift can bring the rival level at the gate while the two-second window is still open.
+	var player_already_finished: bool = game.finish_time >= 0.0 and game.finish_time <= game.elapsed - delta
+	if rival.time < 0.0 and not lost_throttle and not player_already_finished:
+		rival.progress = minf(rival.progress, game._finish_distance - 0.02)
 	if rival.time < 0.0 and rival.progress >= game._finish_distance:
 		var crossing := clampf((game._finish_distance - previous) / maxf(0.001, rival.progress - previous), 0.0, 1.0)
 		rival.time = game.elapsed - delta + crossing * delta
 	_final_lane_wait = maxf(0.0, _final_lane_wait - delta)
-	if rival.travel_lane == game.lane and (final_stretch or absf(game.progress - rival.progress) < 16.0):
+	if _rockets_deployed:
+		if absi(rival.travel_lane - mini(game.lane, Road.RIGHT_LANE)) != 1:
+			rival.travel_lane = game._meeting_lane()
+	elif rival.travel_lane == game.lane and (final_stretch or absf(gap) < 16.0):
 		rival.travel_lane = game._meeting_lane()
 	elif not final_stretch and _final_lane_wait == 0.0 and absf(rival.lateral - Road.lane_center(rival.travel_lane)) < 0.05:
 		for direction in [_final_lane_direction, -_final_lane_direction]:

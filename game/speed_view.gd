@@ -57,8 +57,6 @@ func _ready() -> void:
 
 func set_speed_fraction(fraction: float) -> void:
 	_target = smoothstep(EFFECT_SPEED_FRACTION, 1.0, fraction)
-	if _target == 0.0:
-		_strength = 0.0
 
 
 func _process(delta: float) -> void:

@@ -3,10 +3,12 @@ extends Node
 const CONFIG_PATH := "user://settings.cfg"
 const LOOK_MIN := 0.25
 const LOOK_MAX := 2.50
+const HOVER_SOUND := preload("res://audio/ui_hover.wav")
 
 var volume := 1.0
 var look_multiplier := 1.0
 var _dirty := false
+var _button_hover := AudioStreamPlayer.new()
 
 
 func _ready() -> void:
@@ -15,6 +17,11 @@ func _ready() -> void:
 		volume = clampf(_read_number(config, "volume"), 0.0, 1.0)
 		look_multiplier = clampf(_read_number(config, "look_multiplier"), LOOK_MIN, LOOK_MAX)
 	_apply_volume()
+	_button_hover.name = "ButtonHover"
+	_button_hover.stream = HOVER_SOUND
+	_button_hover.volume_db = -8.0
+	_button_hover.process_mode = Node.PROCESS_MODE_ALWAYS
+	add_child(_button_hover)
 
 
 func _notification(what: int) -> void:
@@ -31,6 +38,11 @@ func set_volume(value: float) -> void:
 func set_look_multiplier(value: float) -> void:
 	look_multiplier = clampf(value, LOOK_MIN, LOOK_MAX)
 	_dirty = true
+
+
+func play_button_hover() -> void:
+	if DisplayServer.get_name() != "headless":
+		_button_hover.play()
 
 
 func save() -> void:

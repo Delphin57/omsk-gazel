@@ -4,4 +4,4 @@
 
 [resource]
 script = ExtResource("1_effects")
-line_speed = 2.0
+line_speed = 2.8

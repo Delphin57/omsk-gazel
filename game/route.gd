@@ -96,6 +96,8 @@ var speed := 0.0
 var score := 0
 var passengers := 0
 var delivered_passengers := 0
+var cars_hit := 0
+var horn_presses := 0
 
 var _events := CourseEvents.new()
 var _signals: Dictionary[int, Node3D] = {}
@@ -151,6 +153,7 @@ func _ready() -> void:
 	sequence.configure(_events)
 	rival.queue_collected.connect(_on_rival_queue_collected)
 	traffic.player_infraction.connect(_on_player_infraction)
+	traffic.player_collision.connect(_on_player_collision)
 	intro.begin()
 	_stream_course()
 	pause_menu.resume_requested.connect(_resume_game)
@@ -256,7 +259,7 @@ func _advance_finish(delta: float) -> void:
 		_advance_rival(delta)
 		traffic.advance(delta, cab._lane_offset, speed, false, road, progress, rival.progress, rival.lateral)
 	if _finish_fade_elapsed >= FINISH_FADE_SECONDS:
-		dashboard.show_finish(score, finish_time, rival.score, rival.time, delivered_passengers)
+		dashboard.show_finish(score, finish_time, rival.score, rival.time, delivered_passengers, cars_hit, horn_presses)
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 
@@ -476,7 +479,7 @@ func _advance_rival(delta: float) -> void:
 		rival.approach_signal(delta, meeting_point, _meeting_lane())
 		if _signal_rev_leg != signal_event.leg and absf(rival.progress - signal_event.distance) < 0.4 and rival.current_speed() < 0.4:
 			_signal_rev_leg = signal_event.leg
-			rival.play_rev()
+			rival.play_rev(signal_event.kind == CourseEvents.Kind.FINALE)
 	else:
 		var wants_platform := (rival.checkpoint < _stop_distances.size()
 			and (following or (not yields_bay and not _player_served[rival.checkpoint])))
@@ -619,7 +622,13 @@ func _on_rival_queue_collected(index: int, boarded: int, exited: int) -> void:
 
 
 func _on_player_infraction() -> void:
-	_change_score(-TRAFFIC_PENALTY)
+	if phase != Phase.FINISHED:
+		_change_score(-TRAFFIC_PENALTY)
+
+
+func _on_player_collision() -> void:
+	if phase != Phase.FINISHED:
+		cars_hit += 1
 
 
 func _change_score(points: int) -> void:
@@ -797,6 +806,7 @@ func _player_has_bay_priority() -> bool:
 
 
 func _honk() -> void:
+	horn_presses += 1
 	_set_player_horn(true)
 	if phase == Phase.DRIVING:
 		_honk_at_traffic(lane, progress, cab._lane_offset, Cab.FRONT_LENGTH)

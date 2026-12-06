@@ -1,6 +1,7 @@
 extends Node3D
 
 signal player_infraction
+signal player_collision
 
 const Blocks = preload("res://game/blocks.gd")
 const Road = preload("res://game/road.gd")
@@ -72,6 +73,7 @@ class Car:
 	var horn_yield_pending := false
 	var touching := false
 	var player_penalized := false
+	var counted_for_player := false
 	var shunt_left := 0.0
 	var shunt_speed := 0.0
 	var yield_left := 0.0
@@ -341,6 +343,12 @@ func _report_player_contact(car: Car) -> void:
 		player_infraction.emit()
 
 
+func _report_player_collision(car: Car) -> void:
+	if not car.counted_for_player:
+		car.counted_for_player = true
+		player_collision.emit()
+
+
 func push_side(progress: float, from: float, to: float) -> SideContact:
 	if is_equal_approx(from, to):
 		return SideContact.CLEAR
@@ -359,6 +367,7 @@ func push_side(progress: float, from: float, to: float) -> SideContact:
 			if is_finale_approach(progress):
 				return SideContact.BLOCKED
 			_report_player_contact(car)
+			_report_player_collision(car)
 			if car.yield_left <= 0.0:
 				car.yield_left = SIDE_YIELD_SECONDS
 				car.yield_speed = clampf(car.current_speed * 0.25, 0.0, SIDE_YIELD_SPEED)
@@ -422,6 +431,7 @@ func push_from_behind(driver_progress: float, lateral: float, speed: float) -> f
 		var closing := speed - car.current_speed
 		if gap >= 0.0 and gap <= Cab.FRONT_LENGTH + car.half_length + 0.24 and closing > 0.85:
 			_report_player_contact(car)
+			_report_player_collision(car)
 			if car.merge_time >= CAR_MERGE_SECONDS:
 				_try_yield_lane(car, driver_progress, lateral, speed)
 			car.shunt_speed = clampf(closing * 0.75, 2.1, 7.0)
@@ -495,7 +505,9 @@ func advance(delta: float, player_lateral: float, player_speed: float, parked: b
 		var traffic_gap := maxf(previous_position - progress, desired_gap)
 		if alongside_player and not finale_approach:
 			if (ahead and traffic_gap < contact_gap + 0.55) or (not ahead and traffic_gap > -contact_gap):
-				collided = collided or not car.touching
+				if not car.touching:
+					collided = true
+					_report_player_collision(car)
 				car.touching = true
 			elif absf(traffic_gap) > contact_gap + 0.7:
 				car.touching = false
@@ -526,8 +538,7 @@ func advance(delta: float, player_lateral: float, player_speed: float, parked: b
 func _honk(car: Car) -> void:
 	var interval := 7.0 + fposmod(car.slot * 1.9 + car.lane * 2.7, 7.0)
 	car.horn_cooldown = interval * (FINALE_HORN_INTERVAL_MULTIPLIER if _finale else 1.0)
-	if DisplayServer.get_name() != "headless":
-		car.horn.play()
+	AudioEvents.play_effect(car.horn)
 
 
 func _advance_merge(car: Car, delta: float, progress: float, player_lateral: float, player_speed: float) -> void:
@@ -670,6 +681,8 @@ func scatter_in_path(driver_progress: float, lateral: float, front_length: float
 		var gap := _reference_progress + car.gap - driver_progress
 		if gap >= -rear_length - car.half_length and gap <= forward_travel + front_length + car.half_length + 0.65:
 			_show_explosion(rammer, car.model.global_position, front_length)
+			if rammer is Cab:
+				_report_player_collision(car)
 			car.scatter_side = _next_scatter_side
 			car.scatter_time = 0.0
 			car.touching = false
@@ -763,6 +776,7 @@ func _reset_car(car: Car, gap: float, speed: float) -> void:
 	car.horn.stop()
 	car.touching = false
 	car.player_penalized = false
+	car.counted_for_player = false
 	car.boost_left = 0.0
 	car.horn_yield_pending = false
 	car.shunt_left = 0.0

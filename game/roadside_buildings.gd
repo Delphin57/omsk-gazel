@@ -11,7 +11,7 @@ const HOUSE_SOURCES: Array[PackedScene] = [
 ]
 const LANDMARK_SOURCES: Array[PackedScene] = [
 	preload("res://new_models/doma_i_dostoprem/dostoprem/bibl_push.fbx"),
-	preload("res://new_models/doma_i_dostoprem/dostoprem/cercov.fbx"),
+	preload("res://game/cercov.tscn"),
 	preload("res://new_models/doma_i_dostoprem/dostoprem/dram_teatr.fbx"),
 	preload("res://new_models/doma_i_dostoprem/dostoprem/mayakovsk.fbx"),
 	preload("res://new_models/doma_i_dostoprem/dostoprem/mus_kino.fbx"),
