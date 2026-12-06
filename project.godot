@@ -10,7 +10,9 @@ config_version=5
 
 [application]
 
-config/name="Омский маршрутчик"
+config/name="Полный Газ"
+config/use_custom_user_dir=true
+config/custom_user_dir_name="Godot/app_userdata/Омский маршрутчик"
 run/main_scene="res://game/menu.tscn"
 config/features=PackedStringArray("4.7", "GL Compatibility")
 config/icon="res://game-icon.png"

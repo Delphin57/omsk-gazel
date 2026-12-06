@@ -3,7 +3,7 @@ extends Node
 const CONFIG_PATH := "user://settings.cfg"
 const LOOK_MIN := 0.25
 const LOOK_MAX := 2.50
-const HOVER_SOUND := preload("res://audio/ui_hover.wav")
+const HOVER_SOUND := preload("res://audio/new/ui11121.ogg")
 
 var volume := 1.0
 var look_multiplier := 1.0
