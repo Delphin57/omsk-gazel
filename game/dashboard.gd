@@ -4,15 +4,12 @@ const OSD_FONT = preload("res://fonts/vcrosdmonorus_vhsicons.ttf")
 const RankReveal = preload("res://game/rank_reveal.gd")
 const RANKS := ["D", "C", "B", "A", "S"]
 
-const PAPER := Color("e9e9d8")
-const MUTED := Color("a5aea2")
-const AMBER := Color("ffce79")
+const PAPER := Color.WHITE
+const MUTED := Color("8bff62")
+const AMBER := Color("ffae00")
 const TRACK := Color("414b49")
 
 var _root := Control.new()
-var _score: Label
-var _passengers: Label
-var _score_changes := VBoxContainer.new()
 var _race_clock: Label
 var _intro_fade: ColorRect
 var _intro_title: Label
@@ -108,11 +105,11 @@ func show_finish(score: int, elapsed: float, rival_score: int, rival_time: float
 
 
 static func rank_for_score(score: int) -> String:
-	if score >= 200:
+	if score >= 350:
 		return "S"
-	if score >= 150:
+	if score >= 250:
 		return "A"
-	if score >= 90:
+	if score >= 80:
 		return "B"
 	return "C" if score >= 40 else "D"
 
@@ -120,25 +117,6 @@ static func rank_for_score(score: int) -> String:
 func _format_time(seconds: float) -> String:
 	var tenths := roundi(seconds * 10.0)
 	return "%02d:%02d.%d" % [floori(tenths / 600.0), floori(tenths / 10.0) % 60, tenths % 10]
-
-
-func update_driver(score: int, passengers: int, capacity: int) -> void:
-	_score.text = str(score)
-	_passengers.text = "%d/%d" % [passengers, capacity]
-
-
-func show_score_change(points: int) -> void:
-	if points == 0:
-		return
-	var color := Color("a8f7b3") if points > 0 else Color("ffa5a5")
-	var popup := _label(_score_changes, "%+d" % points, Rect2(), 30, color)
-	popup.add_theme_constant_override("outline_size", 5)
-	popup.add_theme_color_override("font_outline_color", Color("171b1b"))
-	_score_changes.move_child(popup, 0)
-	var tween := popup.create_tween()
-	tween.tween_interval(0.86)
-	tween.tween_property(popup, "modulate:a", 0.0, 0.47)
-	tween.tween_callback(popup.queue_free)
 
 
 func _build_header() -> void:
@@ -149,18 +127,6 @@ func _build_header() -> void:
 	_race_clock.offset_right = 150
 	_race_clock.add_theme_constant_override("outline_size", 4)
 	_race_clock.add_theme_color_override("font_outline_color", Color("171b1b"))
-
-	var manifest := _panel(Vector2.ZERO, Rect2(20, 22, 194, 70))
-	_label(manifest, "СЧЁТ", Rect2(13, 9, 74, 16), 14, MUTED)
-	_label(manifest, "В САЛОНЕ", Rect2(100, 9, 83, 16), 14, MUTED)
-	_bar(manifest, Rect2(88, 10, 1, 50), TRACK)
-	_score = _label(manifest, "", Rect2(13, 26, 73, 33), 28, PAPER)
-	_passengers = _label(manifest, "", Rect2(100, 26, 83, 33), 25, PAPER)
-	_score_changes.name = "ScoreChanges"
-	_score_changes.position = Vector2(32, 99)
-	_score_changes.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_root.add_child(_score_changes)
-
 
 func _build_race_panels() -> void:
 	_results = _panel(Vector2(0.5, 0.5), Rect2(-244, -163, 488, 326))

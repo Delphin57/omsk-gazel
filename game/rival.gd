@@ -1,9 +1,13 @@
 extends Node3D
 
-signal queue_collected(stop_index: int)
+signal queue_collected(stop_index: int, boarded: int, exited: int)
 
 const ModelParts = preload("res://game/model_parts.gd")
 const MINIBUS = preload("res://new_models/marchirutka_protivnik (2).fbx")
+const IDLE_SOUND = preload("res://audio/new/dvigotel_protivnika_stoit.ogg")
+const REV_SOUND = preload("res://audio/new/gaz_protivnik.ogg")
+const PASS_SOUND = preload("res://audio/new/zvuk_pronosa.ogg")
+const REV_GAIN := 0.40
 const Road = preload("res://game/road.gd")
 const Cab = preload("res://game/cab.gd")
 const WheelRig = preload("res://game/wheel_rig.gd")
@@ -34,6 +38,7 @@ var time := -1.0
 var travel_lane := LANE
 var lateral := Road.lane_center(LANE)
 var cruise_target := CRUISE_SPEED
+var acceleration := ACCELERATION
 var traffic_limit := INF
 var half_length := 0.0
 var half_width := 0.0
@@ -41,13 +46,18 @@ var drift_yaw := 0.0
 
 var _speed := 0.0
 var _horn: AudioStreamPlayer3D
-var _passing_sound := AudioStreamPlayer3D.new()
+var _passing_sound: AudioStreamPlayer3D
+var _idle_sound: AudioStreamPlayer3D
+var _rev_sound: AudioStreamPlayer3D
+var _idle_gain := 0.0
+var _rev_gain := 0.0
 var _model: Node3D
 var _wheels := WheelRig.new()
 var _wheel_progress := -19.0
 var _motion_time := 0.0
 var _rev_strength := 0.0
 var _platform_left := 0.0
+var _platform_boarded := 0
 var _fade_surfaces: Array[FadeSurface] = []
 var _fading := false
 
@@ -64,30 +74,65 @@ func _ready() -> void:
 	half_length = bounds.size.z * 0.5 - 0.10
 	half_width = bounds.size.x * 0.5 - 0.08
 	_wheels.bind(model)
-	_horn = AudioEvents.spatial_horn(self, 0.84, 3.0)
-	_passing_sound.name = "PassingEngine"
-	_passing_sound.stream = preload("res://audio/rival_pass.wav")
-	_passing_sound.unit_size = 19.0
-	_passing_sound.max_distance = 55.0
-	_passing_sound.volume_db = 1.0
-	add_child(_passing_sound)
+	_horn = AudioEvents.spatial_horn(self, 0.84, 3.0, AudioEvents.RIVAL_HORN)
+	_passing_sound = _engine_sound("PassingEngine", PASS_SOUND, 1.0, 55.0)
+	_idle_sound = _engine_sound("IdleEngine", IDLE_SOUND, -80.0, 39.0)
+	_rev_sound = _engine_sound("RevEngine", REV_SOUND, -80.0, 55.0)
 	position.x = Road.lane_center(LANE)
 	position.z = -progress
 
 
+func _engine_sound(player_name: String, sample: AudioStream, volume_db: float, reach: float) -> AudioStreamPlayer3D:
+	var player := AudioStreamPlayer3D.new()
+	player.name = player_name
+	player.stream = sample
+	player.unit_size = 16.0
+	player.max_distance = reach
+	player.volume_db = volume_db
+	add_child(player)
+	return player
+
+
 func _process(delta: float) -> void:
+	_mix_engine(delta)
 	_motion_time += delta
 	_rev_strength = move_toward(_rev_strength, 0.0, delta * 2.0)
 	var moving := smoothstep(2.0, 13.0, _speed) if visible and not at_platform else 0.0
+	var dip := 0.0
+	if at_platform and _platform_boarded > 0:
+		var phase := maxf(0.0, 1.0 - _platform_left / PLATFORM_SECONDS) * _platform_boarded
+		dip = Cab.boarding_dip(fposmod(phase, 1.0))
 	_model.position.x = (sin(_motion_time * 4.7) + 0.4 * sin(_motion_time * 7.3)) * moving * 0.13
-	_model.position.y = sin(_motion_time * 41.0) * (lerpf(0.002, 0.008, moving) + 0.021 * _rev_strength) * engine_vibration
+	_model.position.y = sin(_motion_time * 41.0) * (lerpf(0.002, 0.008, moving) + 0.021 * _rev_strength) * engine_vibration - Cab.BOARDING_DIP_DROP * dip
 	_model.rotation.x = sin(_motion_time * 37.0) * (lerpf(0.001, 0.003, moving) + 0.013 * _rev_strength) * engine_vibration
 	_model.rotation.y = cos(_motion_time * 4.7) * moving * 0.027
-	_model.rotation.z = sin(_motion_time * 32.0) * lerpf(0.001, 0.003, moving) * engine_vibration
+	_model.rotation.z = sin(_motion_time * 32.0) * lerpf(0.001, 0.003, moving) * engine_vibration - Cab.BOARDING_DIP_ANGLE * dip
+
+
+func _mix_engine(delta: float) -> void:
+	var stopped := is_visible_in_tree() and not _fading and _speed < 0.45
+	var revving := stopped and _rev_sound.playing
+	_rev_gain = move_toward(_rev_gain, 1.0 if revving else 0.0, delta * 4.0)
+	_rev_sound.volume_db = linear_to_db(maxf(0.0001, _rev_gain * REV_GAIN))
+	if _rev_sound.playing and not revving and _rev_gain == 0.0:
+		_rev_sound.stop()
+	var idle := stopped and not revving
+	if idle and not _idle_sound.playing:
+		_idle_sound.play()
+	_idle_gain = move_toward(_idle_gain, 1.1 if idle else 0.0, delta * 4.0)
+	_idle_sound.volume_db = linear_to_db(maxf(0.0001, _idle_gain))
+	if not idle and _idle_gain == 0.0:
+		_idle_sound.stop()
 
 
 func rev(intensity: float) -> void:
 	_rev_strength = intensity
+
+
+func play_rev() -> void:
+	if not _rev_sound.playing:
+		_rev_sound.play()
+		rev(0.9)
 
 
 func launch(speed: float) -> void:
@@ -138,8 +183,7 @@ func set_visual_alpha(alpha: float) -> void:
 	_fading = true
 
 
-func skip_platform(penalty: int, sound: bool = true) -> void:
-	score = maxi(0, score - penalty)
+func skip_platform(sound: bool = true) -> void:
 	if sound:
 		honk()
 	checkpoint += 1
@@ -149,10 +193,9 @@ func advance(
 	delta: float,
 	clock: float,
 	stops: PackedFloat32Array,
-	wants_platform: bool,
+	platform: BusStop,
 	finish_distance: float,
 	points_per_passenger: int,
-	missed_stop_penalty: int,
 ) -> void:
 	if time >= 0.0:
 		# Roll out from under the finish marker after the recorded crossing.
@@ -164,27 +207,33 @@ func advance(
 			checkpoint += 1
 			travel_lane = Road.BUS_LANE
 	else:
+		var wants_platform := platform != null
 		var stopping_point := stops[checkpoint] if wants_platform else INF
 		_roll(delta, stopping_point)
 		if checkpoint < stops.size() and progress >= stops[checkpoint]:
 			if wants_platform and absf(lateral - Road.PARKING_X) <= 0.34:
-				collect_at(stops[checkpoint], points_per_passenger)
+				collect_at(stops[checkpoint], points_per_passenger, platform.waiting_count())
 			elif not wants_platform:
-				skip_platform(missed_stop_penalty)
+				skip_platform()
 		if progress >= finish_distance:
 			time = clock
 
 
-func collect_at(distance: float, points_per_passenger: int) -> void:
+func collect_at(distance: float, points_per_passenger: int, waiting: int) -> void:
 	progress = distance
 	at_platform = true
 	_platform_left = PLATFORM_SECONDS
 	travel_lane = Road.BUS_LANE
 	_speed = 0.0
-	var exits := mini(passengers, BusStop.QUEUE_SIZE)
-	score += exits * points_per_passenger
-	passengers = mini(Cab.CAPACITY, passengers - exits + BusStop.QUEUE_SIZE)
-	queue_collected.emit(checkpoint)
+	var exits := BusStop.roll_exit_count(passengers)
+	_platform_boarded = waiting
+	score += exits * points_per_passenger + _platform_boarded * BusStop.BOARDING_POINTS
+	passengers += _platform_boarded - exits
+	queue_collected.emit(checkpoint, _platform_boarded, exits)
+
+
+func wait_for_unloading(seconds: float) -> void:
+	_platform_left += seconds
 
 
 func approach_signal(delta: float, distance: float, next_lane: int) -> void:
@@ -194,7 +243,7 @@ func approach_signal(delta: float, distance: float, next_lane: int) -> void:
 
 func _roll(delta: float, stopping_point: float) -> void:
 	var previous_speed := _speed
-	_speed = move_toward(_speed, cruise_target, ACCELERATION * delta)
+	_speed = move_toward(_speed, cruise_target, acceleration * delta)
 	if stopping_point != INF:
 		var gap := stopping_point - progress
 		if gap <= 0.0:

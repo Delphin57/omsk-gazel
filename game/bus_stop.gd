@@ -8,7 +8,11 @@ const ModelParts = preload("res://game/model_parts.gd")
 const PLATFORM = preload("res://new_models/ostanovka_wip (2).fbx")
 const StreetFont = preload("res://fonts/vcrosdmonorus_vhsicons.ttf")
 
-const QUEUE_SIZE := 5
+const MIN_QUEUE_SIZE := 5
+const MAX_QUEUE_SIZE := 15
+const INTRO_MAX_QUEUE_SIZE := 10
+const MIN_EXIT_SHARE := 0.80
+const BOARDING_POINTS := 1
 const WALK_TIME_SCALE := 3.0
 const HORN_BOOST_SECONDS := 1.0
 const HORN_BOOST_RATE := 5.0
@@ -18,13 +22,15 @@ const CAB_OFFSET := Vector3(Road.PARKING_X - PLATFORM_X, 0, -DRIVER_OFFSET_Z)
 const SIDEWALK_Y := 0.10
 const DOOR_STEP := CAB_OFFSET + Cab.DOOR_STEP - Vector3.UP * 0.58
 const DOOR_INSIDE := CAB_OFFSET + Cab.DOOR_INSIDE - Vector3.UP * 0.58
-const DOOR_APPROACH := Vector3(0.28, SIDEWALK_Y, DOOR_STEP.z)
+const SHELTER_PASS_X := -0.15
+const DOOR_APPROACH := Vector3(SHELTER_PASS_X, SIDEWALK_Y, DOOR_STEP.z)
 
 var queue_taken_by_rival := false
 
 var _stop_name: Label3D
 var _boarding: Array[Passenger] = []
 var _leaving: Array[Passenger] = []
+var _queue_head := 0
 var _exit_total := 0
 var _board_total := 0
 var _board_from_front := false
@@ -34,15 +40,25 @@ var _horn_boost_left := 0.0
 func _ready() -> void:
 	position.x = PLATFORM_X
 	_build_platform()
-	_build_passengers()
 	hide()
 
 
-func place_platform(stop_name: String, distance: float) -> void:
+func place_platform(stop_name: String, distance: float, tutorial: bool = false) -> void:
 	_stop_name.text = stop_name
 	position.z = DRIVER_OFFSET_Z - distance
-	prepare_service(PackedInt32Array(), QUEUE_SIZE)
+	if _boarding.is_empty():
+		var count := randi_range(MIN_QUEUE_SIZE, INTRO_MAX_QUEUE_SIZE if tutorial else MAX_QUEUE_SIZE)
+		_build_passengers(count)
+	prepare_service(PackedInt32Array(), 0, tutorial)
 	show()
+
+
+static func roll_exit_count(on_board: int) -> int:
+	return randi_range(ceili(on_board * MIN_EXIT_SHARE), on_board)
+
+
+func waiting_count() -> int:
+	return _boarding.size() - _queue_head
 
 
 func prepare_service(exiting_models: PackedInt32Array, board_total: int, board_from_front: bool = false) -> void:
@@ -70,18 +86,31 @@ func service_time(delta: float) -> float:
 	return (delta + (HORN_BOOST_RATE - 1.0) * boosted_seconds) / WALK_TIME_SCALE
 
 
-func clear_rival_queue() -> void:
+func collect_for_rival(boarded: int, exiting: int = 0, unload_seconds: float = 0.0) -> void:
 	queue_taken_by_rival = true
-	prepare_service(PackedInt32Array(), 0)
+	_queue_head += boarded
+	var models := PackedInt32Array()
+	for index in exiting:
+		models.append(index % Passenger.MODELS.size())
+	prepare_service(models, 0)
+	if exiting > 0:
+		create_tween().tween_method(_show_rival_exits, 0.0, float(exiting), unload_seconds)
+
+
+func _show_rival_exits(progress: float) -> void:
+	var exited := floori(progress)
+	show_exchange(exited, 0, progress - exited, 0.0)
 
 
 func boarding_variant(index: int) -> int:
-	return _boarding[index].variant
+	return _boarding[_queue_head + index].variant
 
 
 func finish_service(exited: int, boarded: int) -> void:
+	_queue_head += boarded
 	_exit_total = exited
-	show_exchange(exited, boarded, 0.0, 0.0)
+	_board_total = 0
+	show_exchange(exited, 0, 0.0, 0.0)
 
 
 func show_exchange(exited: int, boarded: int, exit_progress: float, board_progress: float) -> void:
@@ -90,17 +119,25 @@ func show_exchange(exited: int, boarded: int, exit_progress: float, board_progre
 		passenger.visible = index < _exit_total and (index < exited or (index == exited and exit_progress > 0.0))
 		if not passenger.visible:
 			continue
-		var exit_destination := Vector3(1.18 + (index % 2) * 0.57, SIDEWALK_Y, -1.48 - index * 0.65)
+		var exit_destination := Vector3(0.60 + (index % 2) * 0.65, SIDEWALK_Y, -3.50 - index * 0.64)
 		_walk(passenger, exit_destination, exit_progress if index == exited else 1.0, true)
+	var first_waiting := _queue_head + boarded
+	var boarding := boarded < _board_total
 	for index in _boarding.size():
 		var arriving := _boarding[index]
-		arriving.visible = index >= boarded and index < _board_total
+		arriving.visible = index >= first_waiting
 		if not arriving.visible:
 			continue
-		var place_in_line := Vector3(0.34 + (index % 2) * 0.70, SIDEWALK_Y, 0.62 + index * 0.69)
-		if _board_from_front:
-			place_in_line = Vector3(0.68 + (index % 2) * 0.34, SIDEWALK_Y, -0.92 - index * 1.07)
-		_walk(arriving, place_in_line, board_progress if index == boarded else 0.0, false)
+		var line_index := index - first_waiting
+		var place_in_line := _queue_point(line_index)
+		if boarding and line_index > 0:
+			place_in_line = place_in_line.lerp(_queue_point(line_index - 1), smoothstep(0.45, 1.0, board_progress))
+		_walk(arriving, place_in_line, board_progress if boarding and line_index == 0 else 0.0, false)
+
+
+func _queue_point(index: int) -> Vector3:
+	var z := -3.50 - index * 0.72 if _board_from_front else 2.40 + index * 0.72
+	return Vector3(0.42 + (index % 2) * 0.43, SIDEWALK_Y, z)
 
 
 func _walk(person: Passenger, sidewalk: Vector3, progress: float, leaving: bool) -> void:
@@ -114,11 +151,14 @@ func _walk(person: Passenger, sidewalk: Vector3, progress: float, leaving: bool)
 
 
 func _board_path(from: Vector3, fraction: float) -> Vector3:
-	if fraction < 0.53:
-		return from.lerp(DOOR_APPROACH, smoothstep(0.0, 0.53, fraction))
-	if fraction < 0.78:
-		return DOOR_APPROACH.lerp(DOOR_STEP, smoothstep(0.53, 0.78, fraction))
-	return DOOR_STEP.lerp(DOOR_INSIDE, smoothstep(0.78, 1.0, fraction))
+	var curb_entry := Vector3(SHELTER_PASS_X, SIDEWALK_Y, from.z)
+	if fraction < 0.16:
+		return from.lerp(curb_entry, smoothstep(0.0, 0.16, fraction))
+	if fraction < 0.58:
+		return curb_entry.lerp(DOOR_APPROACH, smoothstep(0.16, 0.58, fraction))
+	if fraction < 0.81:
+		return DOOR_APPROACH.lerp(DOOR_STEP, smoothstep(0.58, 0.81, fraction))
+	return DOOR_STEP.lerp(DOOR_INSIDE, smoothstep(0.81, 1.0, fraction))
 
 
 func _build_platform() -> void:
@@ -139,7 +179,7 @@ func _street_label(text_value: String, center: Vector3, pixel_scale: float) -> L
 	sign_text.font_size = 28
 	sign_text.pixel_size = pixel_scale
 	sign_text.outline_size = 5
-	sign_text.modulate = Color("e8f7e9")
+	sign_text.modulate = Color("59ff66")
 	sign_text.outline_modulate = Color("233e40")
 	sign_text.position = center
 	sign_text.rotation.y = -PI * 0.5
@@ -147,10 +187,10 @@ func _street_label(text_value: String, center: Vector3, pixel_scale: float) -> L
 	return sign_text
 
 
-func _build_passengers() -> void:
-	for index in QUEUE_SIZE:
+func _build_passengers(count: int) -> void:
+	for index in count:
 		var waiting := Passenger.new()
 		waiting.name = "BoardingPassenger%d" % index
 		add_child(waiting)
-		waiting.set_variant(index)
+		waiting.set_variant(index % Passenger.MODELS.size())
 		_boarding.append(waiting)

@@ -7,9 +7,9 @@ const MENU_SCENE := "res://game/menu.tscn"
 const RACE_SCENE := "res://game/main.tscn"
 
 const INK := Color("0c1010")
-const PAPER := Color("e9e9d8")
+const PAPER := Color.WHITE
 const FRAME := Color("626c65")
-const AMBER := Color("ffce79")
+const AMBER := Color("ffae00")
 
 @export var for_pause := false
 
@@ -176,7 +176,7 @@ func _menu_theme() -> Theme:
 	theme.default_font_size = 24
 	theme.set_color("font_color", "Label", PAPER)
 	theme.set_color("font_color", "Button", PAPER)
-	for state in ["font_hover_color", "font_focus_color", "font_pressed_color"]:
+	for state in ["font_hover_color", "font_focus_color", "font_pressed_color", "font_hover_pressed_color"]:
 		theme.set_color(state, "Button", AMBER)
 	theme.set_stylebox("normal", "Button", _box(INK, FRAME))
 	theme.set_stylebox("hover", "Button", _box(Color("222823"), AMBER))

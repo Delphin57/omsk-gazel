@@ -16,7 +16,7 @@ const EFFECT_SPEED_FRACTION := 0.70
 @export var preview_impact := false
 @export_range(30.0, 66.0, 1.0) var fog_end_at_speed := 56.0
 
-var _screen := ColorRect.new()
+var _screen := MeshInstance3D.new()
 var _material := ShaderMaterial.new()
 var _camera: Camera3D
 var _base_fog_end: float
@@ -34,11 +34,22 @@ func _ready() -> void:
 	_camera.far = CAMERA_FAR
 	_base_fog_end = world_environment.environment.fog_depth_end
 	_material.shader = RetroScreen
+	var sky := world_environment.environment.sky.sky_material as ShaderMaterial
+	var fog_tint := world_environment.environment.fog_light_color
+	sky.set_shader_parameter("fog_tint", fog_tint)
+	_material.set_shader_parameter("panorama", sky.get_shader_parameter("panorama"))
+	_material.set_shader_parameter("fog_tint", fog_tint)
+	_material.render_priority = -127
 	_screen.name = "RetroScreen"
-	_screen.material = _material
-	_screen.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(_screen)
-	_screen.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var quad := QuadMesh.new()
+	quad.size = Vector2(2.0, 2.0)
+	_screen.mesh = quad
+	_screen.material_override = _material
+	_screen.layers = CabMirrors.CAB_LAYER
+	_screen.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_screen.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	_screen.position.z = -1.0
+	_camera.add_child(_screen)
 	_streaks.name = "SpeedStreaks"
 	add_child(_streaks)
 	_streaks.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -65,8 +76,11 @@ func _apply_effect(delta: float) -> void:
 		preview_impact = false
 		_cab.impact(1.0)
 	_camera.fov = lerpf(effects.base_fov, effects.maximum_fov, visual_strength) if effects.dynamic_fov else effects.base_fov
-	world_environment.environment.fog_depth_end = lerpf(_base_fog_end, fog_end_at_speed, visual_strength)
+	var fog_end := lerpf(_base_fog_end, fog_end_at_speed, visual_strength)
+	world_environment.environment.fog_depth_end = fog_end
+	_material.set_shader_parameter("fog_end", fog_end)
 	_material.set_shader_parameter("strength", visual_strength * effects.motion_blur)
+	_material.set_shader_parameter("vignette_strength", effects.vignette_strength)
 	_material.set_shader_parameter("mirror_regions", _mirrors.screen_regions(_camera))
 	_material.set_shader_parameter("pixel_height", float(effects.pixel_height) if effects.pixelation else 0.0)
 	_material.set_shader_parameter("color_steps", float(effects.color_levels - 1))

@@ -6,6 +6,7 @@ const LateRace = preload("res://game/late_race.gd")
 const PlatformPass = preload("res://game/platform_pass.gd")
 
 const REMATCH_HEAD_START_SECONDS := 1.65
+const LEAD_BEFORE_ORB := 45.0
 
 var blocker := RoadBlocker.new()
 var late := LateRace.new()
@@ -39,18 +40,23 @@ func rival_assistance_allowed() -> bool:
 	return _rematch_head_start == 0.0 and (leg == null or leg.kind != CourseEvents.Kind.BLOCKER)
 
 
-func challenge_blocker() -> bool:
-	return blocker.challenge(game.progress)
-
-
 func restart_at_green() -> void:
 	_rematch_head_start = REMATCH_HEAD_START_SECONDS
+
+
+func rival_limit_before_orb() -> float:
+	var next := _events.for_leg(game.stop_index + 1)
+	if next != null and next.kind == CourseEvents.Kind.ORB and game.stop_index < game._stop_distances.size():
+		return game._stop_distances[game.stop_index] + LEAD_BEFORE_ORB
+	return INF
 
 
 func sync_traffic() -> void:
 	var encounter := _events.for_leg(game.stop_index)
 	var on_blocker_leg := encounter != null and encounter.kind == CourseEvents.Kind.BLOCKER
-	game.traffic.set_traffic_suppressed(on_blocker_leg or blocker.mode != RoadBlocker.Mode.OFF, game.road, game.progress)
+	if not on_blocker_leg:
+		blocker.clear_after_event()
+	game.traffic.set_traffic_suppressed(on_blocker_leg, game.road, game.progress)
 
 
 func _advance_blocker(delta: float) -> void:

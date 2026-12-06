@@ -39,11 +39,17 @@ func bind(body: Node3D, model: Node3D) -> void:
 	var reflective_mesh := ArrayMesh.new()
 	var materials: Array[StandardMaterial3D] = []
 	for index in MIRROR_NAMES.size():
+		var axes := _pane_axes(cab_points, panes[index])
 		var bounds := AABB(cab_points[panes[index][0]], Vector3.ZERO)
 		var points := PackedVector3Array()
+		var low := Vector2.INF
+		var high := -Vector2.INF
 		for corner in panes[index]:
 			var point := cab_points[corner]
 			bounds = bounds.expand(point)
+			var projected := Vector2(point.dot(axes.x), point.dot(axes.y))
+			low = low.min(projected)
+			high = high.max(projected)
 			if not points.has(point):
 				points.append(point)
 		_pane_vertices.append(points)
@@ -52,14 +58,15 @@ func bind(body: Node3D, model: Node3D) -> void:
 		for corner in panes[index]:
 			var point := cab_points[corner]
 			pane.set_uv(Vector2(
-				inverse_lerp(bounds.end.x, bounds.position.x, point.x),
-				inverse_lerp(bounds.end.y, bounds.position.y, point.y)
+				inverse_lerp(high.x, low.x, point.dot(axes.x)),
+				inverse_lerp(high.y, low.y, point.dot(axes.y))
 			))
 			pane.add_vertex(vertices[corner])
 		pane.index()
 		pane.commit(reflective_mesh)
 		reflective_mesh.surface_set_name(index, MIRROR_NAMES[index])
-		materials.append(_make_feed(index, bounds))
+		var aspect := (high.x - low.x) / (high.y - low.y)
+		materials.append(_make_feed(index, bounds.get_center(), aspect))
 
 	glass.mesh = reflective_mesh
 	glass.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -67,12 +74,23 @@ func bind(body: Node3D, model: Node3D) -> void:
 		glass.set_surface_override_material(index, materials[index])
 
 
-func _make_feed(index: int, bounds: AABB) -> StandardMaterial3D:
+func _pane_axes(points: PackedVector3Array, corners: PackedInt32Array) -> Basis:
+	var normal := Vector3.ZERO
+	for index in range(0, corners.size(), 3):
+		var start := points[corners[index]]
+		normal += (points[corners[index + 1]] - start).cross(points[corners[index + 2]] - start)
+	normal = normal.normalized()
+	if normal.z < 0.0:
+		normal = -normal
+	var right := Vector3.UP.cross(normal).normalized()
+	return Basis(right, normal.cross(right), normal)
+
+
+func _make_feed(index: int, center: Vector3, aspect: float) -> StandardMaterial3D:
 	var side := index - 1
 	var viewport := SubViewport.new()
 	viewport.name = MIRROR_NAMES[index] + "View"
-	var width := Vector2(bounds.size.x, bounds.size.z).length()
-	viewport.size = Vector2i(roundi(FEED_HEIGHT * width / bounds.size.y), FEED_HEIGHT)
+	viewport.size = Vector2i(roundi(FEED_HEIGHT * aspect), FEED_HEIGHT)
 	viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	add_child(viewport)
 
@@ -84,7 +102,6 @@ func _make_feed(index: int, bounds: AABB) -> StandardMaterial3D:
 	camera.far = 79.0
 	viewport.add_child(camera)
 	camera.make_current()
-	var center := bounds.get_center()
 	var at := Vector3(0, center.y, 2.55) if side == 0 else center + Vector3(side * 0.22, 0.1, 0)
 	var looking := Vector3(side * 0.20, -0.15, 1.0)
 	_mounts.append(Transform3D(Basis.looking_at(looking), at))

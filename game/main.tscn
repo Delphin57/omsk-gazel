@@ -13,17 +13,28 @@
 [ext_resource type="Script" uid="uid://bifbrsfxc5epn" path="res://game/race_intro.gd" id="12_intro"]
 [ext_resource type="Script" uid="uid://o3p0uflmjxuy" path="res://game/route_sequence.gd" id="13_sequence"]
 [ext_resource type="Resource" uid="uid://cucfwp83xl0uf" path="res://game/visual_effects.tres" id="14_effects"]
+[ext_resource type="Texture2D" path="res://new_models/hdr/free_hdr_123_LDR.hdr" id="15_hdr"]
+[ext_resource type="Shader" path="res://game/city_sky.gdshader" id="16_sky"]
+
+[sub_resource type="ShaderMaterial" id="Panorama_city"]
+shader = ExtResource("16_sky")
+shader_parameter/panorama = ExtResource("15_hdr")
+
+[sub_resource type="Sky" id="Sky_city"]
+radiance_size = 2
+sky_material = SubResource("Panorama_city")
 
 [sub_resource type="Environment" id="Environment_city"]
 resource_local_to_scene = true
-background_mode = 1
-background_color = Color(0.56, 0.59, 0.57, 1)
+background_mode = 2
+sky = SubResource("Sky_city")
 ambient_light_source = 2
 ambient_light_color = Color(0.78, 0.83, 0.83, 1)
 ambient_light_energy = 0.57
 fog_enabled = true
 fog_mode = 1
-fog_light_color = Color(0.56, 0.59, 0.57, 1)
+fog_light_color = Color(0.46, 0.44, 0.4, 1)
+fog_sky_affect = 0.0
 fog_density = 1.0
 fog_depth_curve = 0.82
 fog_depth_begin = 5.0

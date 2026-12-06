@@ -16,6 +16,9 @@ extends Resource
 @export_range(55.0, 125.0, 1.0) var maximum_fov := 98.0
 @export_range(0.0, 1.0, 0.05) var motion_blur := 1.0
 
+@export_group("Vignette")
+@export_range(0.0, 0.25, 0.005) var vignette_strength := 0.085
+
 @export_group("Speed lines")
 @export var speed_lines := true
 @export_range(0.0, 1.0, 0.05) var line_threshold := 0.41

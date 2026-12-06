@@ -1,5 +1,6 @@
 extends Node3D
 
+const AudioEvents = preload("res://game/audio_events.gd")
 const Cab = preload("res://game/cab.gd")
 const ModelParts = preload("res://game/model_parts.gd")
 const Road = preload("res://game/road.gd")
@@ -23,6 +24,7 @@ const FOLLOW_COMFORT := 0.20
 const MIN_DISTANCE_SCALE := 1.0 - Road.ROAD_EDGE / Road.TURN_RADIUS
 const CLEAR_MERGE_SECONDS := 1.0
 const RIVAL_MERGE_GAP := 13.0
+const RIVAL_LOOKAHEAD := 1.35
 const LATERAL_TRACK_RATE := 1.5 * Road.LANE_WIDTH / Cab.LANE_SHIFT_SECONDS
 
 var mode := Mode.OFF
@@ -34,18 +36,19 @@ var half_length := 0.0
 var reaction_count := 0
 var _end := 0.0
 var _engagement_time := 0.0
-var _exit_lane := 0
 var _exit_from := 0.0
 var _exit_time := 0.0
 var _reaction_left := 0.0
 var _deferred_motion: Array[Vector2] = []
 var _follow_speed := 0.0
 var _follow_lateral := 0.0
+var _horn: AudioStreamPlayer3D
 var _wheels := WheelRig.new()
 
 
 func _ready() -> void:
 	var model := ModelParts.vehicle_model(self, CAR_MODEL, 0.76)
+	_horn = AudioEvents.spatial_horn(model, 1.0, -2.0)
 	var bounds := ModelParts.model_bounds(model)
 	half_length = bounds.size.z * 0.5
 	for child in model.find_children("*", "MeshInstance3D", true, false):
@@ -85,16 +88,21 @@ func advance(delta: float, game, queue_taken: bool) -> void:
 		_follow_lateral = delayed.x
 		_follow_speed = delayed.y
 	var gap: float = progress - game.progress
+	var rival = game.rival
+	var rival_gap: float = progress - rival.progress
+	var rival_visible: bool = rival.visible and not game.sequence.platform_pass.is_fading_or_hidden()
+	if rival_visible and mode != Mode.CLEARING:
+		var closing_speed: float = maxf(0.0, rival.current_speed() - speed)
+		var reach := RIVAL_MERGE_GAP + closing_speed * RIVAL_LOOKAHEAD
+		var separation: float = minf(absf(lateral - rival.lateral), absf(_follow_lateral - rival.lateral))
+		if rival_gap >= -RIVAL_MERGE_GAP and rival_gap < reach and separation < Traffic.RIVAL_LATERAL_CLEARANCE:
+			clear_after_event()
 	if mode == Mode.APPROACH and gap <= ENGAGE_GAP:
 		mode = Mode.BLOCKING
 	if mode == Mode.BLOCKING:
 		_engagement_time += delta
 		if _engagement_time >= MIN_ENGAGEMENT and (queue_taken or game.progress >= _end - 15.0):
-			mode = Mode.CLEARING
-			var lane: int = mini(game.lane, Road.RIGHT_LANE)
-			_exit_lane = lane - 1 if lane > 0 else 1
-			_exit_from = lateral
-			_exit_time = 0.0
+			clear_after_event()
 	_reaction_left = maxf(0.0, _reaction_left - delta)
 	var next_x := _follow_lateral
 	var requested_speed := 7.0
@@ -107,12 +115,18 @@ func advance(delta: float, game, queue_taken: bool) -> void:
 		var leash_speed := _follow_speed + (ENGAGE_GAP + 3.0 - gap) * 0.65
 		requested_speed = maxf(0.0, minf(pace_at_pedals + pull_ahead, leash_speed))
 	elif mode == Mode.CLEARING:
-		requested_speed = CLEAR_SPEED
+		var left_edge := Road.lane_center(0)
+		requested_speed = CLEAR_SPEED if absf(lateral - left_edge) < 0.08 else maxf(speed, FREE_CRUISE_SPEED)
 		_exit_time = minf(CLEAR_MERGE_SECONDS, _exit_time + delta)
-		next_x = lerpf(_exit_from, Road.lane_center(_exit_lane), smoothstep(0.0, CLEAR_MERGE_SECONDS, _exit_time))
+		next_x = lerpf(_exit_from, left_edge, smoothstep(0.0, CLEAR_MERGE_SECONDS, _exit_time))
+	var next_lateral := move_toward(lateral, next_x, LATERAL_TRACK_RATE * delta)
+	var before_separation: float = absf(lateral - rival.lateral)
+	var after_separation: float = absf(next_lateral - rival.lateral)
+	var enters_rival_lane := after_separation < minf(before_separation, Traffic.RIVAL_LATERAL_CLEARANCE)
+	if rival_visible and enters_rival_lane and absf(rival_gap) < RIVAL_MERGE_GAP:
+		next_lateral = lateral
 	var limit: float = game.traffic.front_limit(progress, lateral)
-	var rival = game.rival
-	if rival.progress > progress and absf(rival.lateral - lateral) < Traffic.RIVAL_LATERAL_CLEARANCE:
+	if rival_visible and rival.progress > progress and minf(before_separation, after_separation) < Traffic.RIVAL_LATERAL_CLEARANCE:
 		var room: float = rival.progress - progress - Traffic.CAR_SPACING
 		requested_speed = minf(requested_speed, rival.current_speed() + maxf(0.0, room) * 0.85)
 		limit = minf(limit, rival.progress - half_length - rival.half_length - 0.4)
@@ -122,9 +136,8 @@ func advance(delta: float, game, queue_taken: bool) -> void:
 	progress += step
 	_wheels.roll(step)
 	speed = step / delta
-	var near_rival: bool = absf(progress - rival.progress) < Traffic.CAR_SPACING and absf(next_x - rival.lateral) < Traffic.RIVAL_LATERAL_CLEARANCE
-	if not near_rival and game.traffic.can_merge(progress, next_x, lateral):
-		lateral = move_toward(lateral, next_x, LATERAL_TRACK_RATE * delta)
+	if game.traffic.can_merge(progress, next_lateral, lateral):
+		lateral = next_lateral
 	if mode == Mode.CLEARING and absf(game.progress - progress) > Road.BUILD_AHEAD:
 		mode = Mode.OFF
 		hide()
@@ -133,10 +146,14 @@ func advance(delta: float, game, queue_taken: bool) -> void:
 	_place(game.road, game.traffic)
 
 
-func challenge(player_progress: float) -> bool:
-	if mode != Mode.BLOCKING or progress < player_progress or progress - player_progress > Cab.FRONT_LENGTH + half_length + 9.0:
+func challenge(driver_progress: float, driver_lateral: float, front_length: float) -> bool:
+	var gap := progress - driver_progress
+	if (mode != Mode.BLOCKING or gap < 0.0 or gap > front_length + half_length + 9.0
+			or absf(lateral - _road_lateral(driver_lateral)) >= Traffic.RIVAL_LATERAL_CLEARANCE):
 		return false
 	reaction_count += 1
+	if _reaction_left == 0.0 and not _horn.playing and DisplayServer.get_name() != "headless":
+		_horn.play()
 	_reaction_left = REACTION_SECONDS
 	return true
 
@@ -172,6 +189,19 @@ func blocks_player_merge(player_progress: float, from_x: float, to_x: float) -> 
 		return false
 	var gap := progress - player_progress
 	return not Cab.has_merge_clearance(gap, gap, half_length)
+
+
+func clear_after_event() -> void:
+	if mode == Mode.APPROACH or mode == Mode.BLOCKING:
+		mode = Mode.CLEARING
+		_exit_from = lateral
+		_exit_time = 0.0
+
+
+func give_way_on_departure(player_progress: float, lane_x: float) -> void:
+	var gap := progress - player_progress
+	if absf(lateral - lane_x) < Traffic.RIVAL_LATERAL_CLEARANCE and not Cab.has_merge_clearance(gap, gap, half_length):
+		clear_after_event()
 
 
 func blocks_rival_merge(rival_progress: float, from_x: float, to_x: float) -> bool:

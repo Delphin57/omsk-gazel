@@ -25,6 +25,7 @@ var _platform: BusStop
 var _honks := 0
 var _boarding_progress := 0.0
 var _arrivals := 0
+var _queue_size := 0
 var _count := 0
 var _manual_look_left := 0.0
 
@@ -35,11 +36,12 @@ func begin() -> void:
 	_platform = BusStop.new()
 	_platform.name = "TutorialStop"
 	game.get_node("Stops").add_child(_platform)
-	_platform.place_platform("Стартовая остановка", START_POSITION)
+	_platform.place_platform("Стартовая остановка", START_POSITION, true)
+	_queue_size = _platform.waiting_count()
 	_platform.transform = game.road.sample(START_POSITION).translated_local(
 		Vector3(BusStop.PLATFORM_X, 0.0, BusStop.DRIVER_OFFSET_Z)
 	)
-	_platform.prepare_service(PackedInt32Array(), BusStop.QUEUE_SIZE, true)
+	_platform.prepare_service(PackedInt32Array(), _queue_size, true)
 	game.cab.place(game.road.sample(START_POSITION), game.lane, true, 1.0)
 	game.cab.set_service_door(true)
 	game.rival.travel_lane = RIVAL_LANE
@@ -145,6 +147,7 @@ func _enter(next: Stage) -> void:
 				game.rival.honk()
 		Stage.REV:
 			game.audio.play(AudioEvents.Event.INTRO_REV)
+			game.rival.play_rev()
 		Stage.WORD_BE:
 			game.dashboard.show_intro_card("БУДЬ")
 			game.audio.play(AudioEvents.Event.INTRO_WORD_BE)
@@ -152,13 +155,15 @@ func _enter(next: Stage) -> void:
 			game.dashboard.show_intro_card("")
 			game.dashboard.set_intro_fade(1.0)
 		Stage.WORD_FIRST:
-			game.dashboard.show_intro_card("ПЕРВЫМ", Color("ff5750"))
+			game.dashboard.show_intro_card("ПЕРВЫМ", Color.RED)
 			game.audio.play(AudioEvents.Event.INTRO_WORD_FIRST)
 		Stage.COUNTDOWN:
 			game.dashboard.show_intro_card("")
 			_show_count(COUNTDOWN_SECONDS)
+			game.audio.music.start_countdown()
 			game.audio.play(AudioEvents.Event.INTRO_COUNTDOWN)
 			game.audio.play(AudioEvents.Event.INTRO_REV)
+			game.rival.play_rev()
 		Stage.COMPLETE:
 			_platform.queue_free()
 			game.dashboard.show_countdown(0)
@@ -171,7 +176,7 @@ func _update_cabin_prompt() -> void:
 	var camera: Camera3D = game.cab._camera
 	match stage:
 		Stage.BOARDING:
-			var text := "МЫШЬ — осмотреться\nПРОБЕЛ — сигнал и посадка  %d/%d" % [mini(_honks, REQUIRED_HONKS), REQUIRED_HONKS]
+			var text := "МЫШЬ — осмотреться\nПРОБЕЛ — гудок и ускоренная посадка пассажиров %d/%d" % [mini(_honks, REQUIRED_HONKS), REQUIRED_HONKS]
 			game.dashboard.show_cabin_prompt(text, camera, game.cab.steering_hint)
 		Stage.MAP:
 			game.dashboard.show_cabin_prompt("Карта и расстояние до остановки", camera, game.cab.map_hint)
@@ -185,14 +190,17 @@ func _update_cabin_prompt() -> void:
 
 func _board_passengers(delta: float) -> void:
 	_boarding_progress += _platform.service_time(delta)
-	while _boarding_progress >= BOARD_SECONDS and _arrivals < BusStop.QUEUE_SIZE:
+	while _boarding_progress >= BOARD_SECONDS and _arrivals < _queue_size:
 		_boarding_progress -= BOARD_SECONDS
-		game.cab.board_passenger(_arrivals, _platform.boarding_variant(_arrivals))
+		game.board_passenger(_platform, _arrivals)
 		_arrivals += 1
-	game.passengers = _arrivals
-	_platform.show_exchange(0, _arrivals, 0.0, _boarding_progress / BOARD_SECONDS)
-	if _honks >= REQUIRED_HONKS and _arrivals >= BusStop.QUEUE_SIZE:
-		_enter(Stage.MAP)
+	if _arrivals < _queue_size:
+		_platform.show_exchange(0, _arrivals, 0.0, _boarding_progress / BOARD_SECONDS)
+	else:
+		if _platform.waiting_count() > 0:
+			_platform.finish_service(0, _arrivals)
+		if _honks >= REQUIRED_HONKS:
+			_enter(Stage.MAP)
 
 
 func _approach_light(delta: float) -> void:
@@ -208,7 +216,10 @@ func _approach_light(delta: float) -> void:
 	game._stream_course()
 	if approach >= 0.7:
 		game.rival.show()
-		game.rival.progress = lerpf(-30.0, 0.8, smoothstep(0.7, 1.0, approach))
+		var rival_progress := lerpf(-30.0, 0.8, smoothstep(0.7, 1.0, approach))
+		var rival_speed: float = (rival_progress - game.rival.progress) / delta
+		game.rival.launch(0.0 if approach >= 1.0 else maxf(0.0, rival_speed))
+		game.rival.progress = rival_progress
 		game.rival.place_on_road(game.road, delta)
 	if approach >= 1.0:
 		game.speed = 0.0

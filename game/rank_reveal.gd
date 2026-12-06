@@ -2,7 +2,7 @@ extends Control
 
 const EXPLOSION_SHEET = preload("res://textures/finale_explosion.png")
 const COLORS: Array[Color] = [
-	Color("8a8b97"), Color("a6cfff"), Color("94e6af"), Color("ffc464"), Color("ff6953"),
+	Color("b6b8c5"), Color("459dff"), Color("29ff75"), Color("ffab0c"), Color("ff4429"),
 ]
 const CUES: Array[AudioStream] = [
 	null, preload("res://audio/rank_c.wav"), preload("res://audio/rank_b.wav"),

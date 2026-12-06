@@ -7,17 +7,19 @@ const ModelParts = preload("res://game/model_parts.gd")
 const CabDisplay = preload("res://game/cab_display.gd")
 const CabMirrors = preload("res://game/cab_mirrors.gd")
 const VehicleLights = preload("res://game/vehicle_lights.gd")
-const BUS = preload("res://new_models/models2/gg_marsh1.fbx")
+const BUS = preload("res://new_models/new_march/marshir1.fbx")
 const DOOR = preload("res://new_models/gg_marchirutka_dver (2).fbx")
 const MAP = preload("res://new_models/gg_marchirutka_karta (2).fbx")
 const SPEEDOMETER = preload("res://new_models/gg_marchirutka_speed (2).fbx")
-const MIRRORS = preload("res://new_models/models2/gg_marsh_zerkal1.fbx")
+const MIRRORS = preload("res://new_models/new_march/marshir_zerkalo.fbx")
+const MANIFEST_PANEL = preload("res://new_models/new_march/marshir_info.fbx")
 const DRIVER = preload("res://new_models/derjica_za_rul (2).fbx")
 const DRIVER_HONKING = preload("res://new_models/derjica_za_rul_biiib (2).fbx")
 
 const MODEL_SCALE := 0.9
 const FRONT_LENGTH := 3.07
 const REAR_LENGTH := 2.37
+# Collision and scoring use the hull, excluding the mirror housings and glass.
 const HALF_WIDTH := 1.10
 const LANE_SHIFT_SECONDS := 0.68
 const FINALE_LANE_SHIFT_SECONDS := 0.52
@@ -27,6 +29,9 @@ const DOOR_STEP := Vector3(1.02, 1.02, -1.35)
 const DOOR_INSIDE := Vector3(0.56, 1.18, -1.35)
 const STEERING_HINT_POSITION := Vector3(-0.56, 1.82, -2.20)
 const WINDSHIELD_HINT_POSITION := Vector3(-0.56, 2.00, -2.36)
+const BOARDING_DIP_SECONDS := 0.32
+const BOARDING_DIP_ANGLE := deg_to_rad(1.9)
+const BOARDING_DIP_DROP := 0.025
 
 @export_range(0.0, 2.0) var engine_vibration := 1.0
 
@@ -48,6 +53,7 @@ var _driver: Node3D
 var _driver_honking: Node3D
 var _route_display: CabDisplay
 var _speedometer: CabDisplay
+var _manifest: CabDisplay
 var steering_hint: Marker3D
 var windshield_hint: Marker3D
 var map_hint: Marker3D
@@ -60,6 +66,7 @@ var _door := Node3D.new()
 var _door_open := false
 var _motion_time := 0.0
 var _engine_pitch := 0.0
+var _boarding_dip_time := BOARDING_DIP_SECONDS
 var _shake_strength := 0.0
 var _camera_effects := VisualEffects.new()
 var _camera_preview := -1.0
@@ -169,6 +176,11 @@ func board_passenger(seat_index: int, variant: int) -> void:
 	var occupant := _occupants[seat_index]
 	occupant.set_variant(variant)
 	occupant.show()
+	_boarding_dip_time = 0.0
+
+
+static func boarding_dip(phase: float) -> float:
+	return smoothstep(0.0, 0.28, phase) * (1.0 - smoothstep(0.28, 1.0, phase))
 
 
 func disembark_passenger() -> void:
@@ -197,9 +209,11 @@ func play_horn_reply(duration: float) -> void:
 func _process(delta: float) -> void:
 	_motion_time += delta
 	var vibration := lerpf(0.28, 1.0, _shake_strength) * engine_vibration
-	_body.position.y = sin(_motion_time * 39.0) * 0.0035 * vibration
+	_boarding_dip_time = minf(BOARDING_DIP_SECONDS, _boarding_dip_time + delta)
+	var dip := boarding_dip(_boarding_dip_time / BOARDING_DIP_SECONDS)
+	_body.position.y = sin(_motion_time * 39.0) * 0.0035 * vibration - BOARDING_DIP_DROP * dip
 	_body.rotation.x = _engine_pitch + sin(_motion_time * 35.0) * 0.0015 * vibration
-	_body.rotation.z = cos(_motion_time * 31.0) * 0.0018 * vibration
+	_body.rotation.z = cos(_motion_time * 31.0) * 0.0018 * vibration - BOARDING_DIP_ANGLE * dip
 	var speed_motion := _camera_preview if _camera_preview >= 0.0 else _shake_strength
 	_sway_time += delta * _camera_effects.sway_frequency
 	_shake_time += delta * _camera_effects.shake_frequency
@@ -227,8 +241,8 @@ func _update_driver_pose() -> void:
 	_driver_honking.visible = honking
 
 
-func configure_route(stop_names: PackedStringArray, stop_distances: PackedFloat32Array, finish_distance: float) -> void:
-	_route_display.configure_route(stop_names, stop_distances, finish_distance)
+func configure_route(stop_names: PackedStringArray, stop_distances: PackedFloat32Array, finish_distance: float, road_sample: Callable) -> void:
+	_route_display.configure_route(stop_names, stop_distances, finish_distance, road_sample)
 
 
 func power_display(speedometer: bool) -> void:
@@ -240,6 +254,10 @@ func update_displays(speed: float, progress: float, stop_index: int, status: Str
 	_shake_strength = smoothstep(0.0, 24.0, speed)
 	_speedometer.update_speed(speed)
 	_route_display.update_position(progress, stop_index, status, departing, stop_warning, warning_lit)
+
+
+func update_manifest(score: int, passengers: int) -> void:
+	_manifest.update_manifest(score, passengers, CAPACITY)
 
 
 func _build_interior() -> void:
@@ -272,9 +290,12 @@ func _build_interior() -> void:
 		ModelParts.paint(_cabin_mesh(driver), 0, Color("697f6d"))
 	set_horn_pose(false)
 	_route_display = CabDisplay.new()
-	_route_display.bind(_mount(assembly, MAP), false)
+	_route_display.bind(_mount(assembly, MAP), CabDisplay.Kind.ROUTE)
 	_speedometer = CabDisplay.new()
-	_speedometer.bind(_mount(assembly, SPEEDOMETER), true)
+	_speedometer.bind(_mount(assembly, SPEEDOMETER), CabDisplay.Kind.SPEEDOMETER)
+	_manifest = CabDisplay.new()
+	_manifest.bind(_mount(assembly, MANIFEST_PANEL), CabDisplay.Kind.MANIFEST)
+	_manifest.power_on()
 	steering_hint = _add_hint_marker("SteeringHint", STEERING_HINT_POSITION * MODEL_SCALE)
 	windshield_hint = _add_hint_marker("WindshieldHint", WINDSHIELD_HINT_POSITION * MODEL_SCALE)
 	map_hint = _add_hint_marker("MapHint", _display_hint_position(_route_display))

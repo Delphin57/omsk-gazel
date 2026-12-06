@@ -20,12 +20,13 @@ func set_variant(index: int) -> void:
 	if index == variant:
 		return
 	if _mesh_root != null:
-		_mesh_root.free()
+		_mesh_root.hide()
+		_mesh_root.queue_free()
 	variant = index
 	_mesh_root = MODELS[variant].instantiate() as Node3D
 	add_child(_mesh_root)
 	_mesh_root.rotation.y = PI
-	var bounds := ModelParts.model_bounds(self)
+	var bounds := _mesh_root.transform * ModelParts.model_bounds(_mesh_root)
 	var factor := height / bounds.size.y
 	var proportions := Vector3(minf(factor, max_width / bounds.size.x), factor, factor)
 	_mesh_root.scale = proportions

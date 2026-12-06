@@ -98,7 +98,7 @@ func place_finish(at: Transform3D) -> Node3D:
 	finish_text.font_size = 54
 	finish_text.pixel_size = 0.011
 	finish_text.outline_size = 0
-	finish_text.modulate = Color("d9f3dd")
+	finish_text.modulate = Color("51ff6a")
 	finish_text.position = Vector3(0, 4.56, 0.244)
 	gate.add_child(finish_text)
 	for row in range(2):

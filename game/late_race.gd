@@ -122,7 +122,7 @@ func advance_rival(delta: float) -> bool:
 		return true
 	if game.stop_index == _split_leg and not _split_played:
 		return _approach_split(delta)
-	if final_time >= 0.0:
+	if final_time >= 0.0 and not game._rival_catching_up:
 		_pace_finale(delta)
 		return true
 	return false
@@ -222,7 +222,8 @@ func _advance_split(delta: float) -> void:
 		clone.scale = Vector3.ONE * lerpf(1.0, 0.52, join)
 		clone.visible = join < 0.98
 	if game.rival.progress >= marker:
-		game.rival.collect_at(marker, game.points_per_passenger)
+		var waiting: int = game._platforms[_split_leg].waiting_count()
+		game.rival.collect_at(marker, game.points_per_passenger, waiting)
 		split_active = false
 		for clone in _clones:
 			clone.queue_free()
@@ -280,6 +281,7 @@ func _pace_finale(delta: float) -> void:
 			_final_lane_wait = 2.4
 			break
 	game._place_rival(delta)
+	game._honk_rival(delta)
 	var hits: int = game.traffic.scatter_in_path(rival.progress, rival.lateral, rival.half_length, rival.half_width, rival, rival.half_length)
 	if hits > 0:
 		var impact_speed := rival.current_speed()

@@ -3,7 +3,10 @@ extends Node3D
 const Blocks = preload("res://game/blocks.gd")
 const ModelParts = preload("res://game/model_parts.gd")
 const CourseEvents = preload("res://game/course_events.gd")
+const RoadsideBuildings = preload("res://game/roadside_buildings.gd")
+const SidewalkWalkers = preload("res://game/sidewalk_walkers.gd")
 const ASPHALT_TEXTURE = preload("res://textures/asphalt.png")
+const SIDEWALK_TEXTURE = preload("res://textures/sidewalk.png")
 const STREET_LAMP = preload("res://new_models/models1/fonar.fbx")
 const GUARDRAIL = preload("res://new_models/models1/otboinik.fbx")
 const STREET_FONT = preload("res://fonts/vcrosdmonorus_vhsicons.ttf")
@@ -16,6 +19,12 @@ const PARKING_X := 2.5 * LANE_WIDTH
 const CURB_X := 10.26
 const ROAD_EDGE := 7.30
 const BAY_EDGE := 10.10
+const SIDEWALK_WIDTH := 4.5
+const SIDEWALK_Y := 0.10
+const BRANCH_X := -47.2
+const BRANCH_LENGTH := 82.0
+const BRANCH_WIDTH := 9.6
+const BRANCH_SIDEWALK_EDGE := BRANCH_WIDTH * 0.5 + 2.05
 const BAY_BEFORE := 110.0
 const BAY_AFTER := 48.0
 const BAY_TAPER := 15.0
@@ -49,6 +58,10 @@ var _finish := 0.0
 var _turns: Array[Bend] = []
 var _sweep_direction := 1.0
 var _sections: Dictionary[int, Node3D] = {}
+var _buildings: RoadsideBuildings
+var _walkers: SidewalkWalkers
+var _first_section: int
+var _last_section: int
 var _rail_mesh: Mesh
 var _rail_material: Material
 var _rail_transform: Transform3D
@@ -56,18 +69,11 @@ var _rail_length: float
 
 var _asphalt := Blocks.material(Color.WHITE)
 var _ground := Blocks.material(Color("606361"))
-var _sidewalk := Blocks.material(Color("898373"))
+var _sidewalk := Blocks.material(Color.WHITE)
 var _paint := Blocks.material(Color("c8c0a3"))
 var _lamp := Blocks.material(Color("aca77f"))
 var _wire := Blocks.material(Color("242723"))
 var _bus_paint := Blocks.material(Color("f0c65e"))
-var _facades: Array[StandardMaterial3D] = [
-	Blocks.material(Color("825e51")),
-	Blocks.material(Color("8e7862")),
-	Blocks.material(Color("617175")),
-	Blocks.material(Color("77766e")),
-	Blocks.material(Color("69595b")),
-]
 
 
 static func lane_center(lane: int) -> float:
@@ -82,6 +88,11 @@ func _ready() -> void:
 	_asphalt.uv1_scale = Vector3.ONE / 8.0
 	_asphalt.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST_WITH_MIPMAPS
 	_asphalt.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_sidewalk.albedo_texture = SIDEWALK_TEXTURE
+	_sidewalk.uv1_triplanar = true
+	_sidewalk.uv1_world_triplanar = true
+	_sidewalk.uv1_scale = Vector3.ONE / 2.4
+	_sidewalk.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST_WITH_MIPMAPS
 	_sidewalk.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_paint.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_bus_paint.cull_mode = BaseMaterial3D.CULL_DISABLED
@@ -101,6 +112,10 @@ func _ready() -> void:
 	_rail_transform.origin.x -= bounds.get_center().x
 	_rail_transform.origin.z -= bounds.get_center().z
 	rail.free()
+	_buildings = RoadsideBuildings.new(self)
+	_walkers = SidewalkWalkers.new()
+	_walkers.name = "SidewalkWalkers"
+	add_child(_walkers)
 
 
 func configure(events: CourseEvents, stops: PackedFloat32Array, finish: float, tutorial_stop: float = -INF) -> void:
@@ -111,6 +126,12 @@ func configure(events: CourseEvents, stops: PackedFloat32Array, finish: float, t
 		_bus_bays.insert(0, tutorial_stop)
 	_finish = finish
 	_rebuild_bends()
+	var start := tutorial_stop if is_finite(tutorial_stop) else 0.0
+	_first_section = floori((start - SIGHT_LIMIT - SECTION_LENGTH) / SECTION_LENGTH)
+	_last_section = ceili((finish + BUILD_AHEAD + SIGHT_LIMIT) / SECTION_LENGTH)
+	_buildings.rebuild(_first_section, _last_section, _first_section, _branch_distances())
+	_walkers.configure(_first_section * SECTION_LENGTH, (_last_section + 1) * SECTION_LENGTH,
+		_bus_bays, _branch_distances(true))
 
 
 func bus_bay_end(progress: float) -> float:
@@ -133,9 +154,14 @@ func _right_edge(progress: float) -> float:
 	return ROAD_EDGE
 
 
+func sidewalk_lateral(progress: float, side: int, offset: float) -> float:
+	return _right_edge(progress) + offset if side > 0 else -ROAD_EDGE - offset
+
+
 func refresh_from(encounter: CourseEvents.Encounter, progress: float) -> void:
 	_rebuild_bends()
-	var affected := floori((encounter.distance - TURN_LENGTH * 0.5) / SECTION_LENGTH)
+	var affected := floori((encounter.distance - TURN_LENGTH * 0.5 - BRANCH_SIDEWALK_EDGE) / SECTION_LENGTH)
+	affected = _buildings.rebuild(_first_section, _last_section, affected, _branch_distances())
 	for index in _sections.keys():
 		if index >= affected:
 			_sections[index].hide()
@@ -167,6 +193,7 @@ func lane_distance_scale(progress: float, lateral: float) -> float:
 
 
 func follow(progress: float) -> void:
+	_walkers.follow(progress)
 	var first := floori((progress - SIGHT_LIMIT - SECTION_LENGTH) / SECTION_LENGTH)
 	var last := floori((progress + BUILD_AHEAD) / SECTION_LENGTH)
 	for index in _sections.keys():
@@ -236,34 +263,22 @@ func _build_section(index: int) -> Node3D:
 	var section := Node3D.new()
 	section.name = "Street_%d" % index
 	add_child(section)
-	_ribbon(section, chunk_start, chunk_end, -7.3, ROAD_EDGE, 0.0, _asphalt, 0.0, 1.0)
-	_ribbon(section, chunk_start, chunk_end, ROAD_EDGE, ROAD_EDGE + 4.5, 0.10, _sidewalk, 1.0, 1.0)
+	_ribbon(section, chunk_start, chunk_end, -ROAD_EDGE, ROAD_EDGE, 0.0, _asphalt, 0.0, 1.0)
+	_build_sidewalks(section, chunk_start, chunk_end)
 	_markings(section, chunk_start)
 	_build_guardrails(section, chunk_start)
 
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 5502 + index * 137
-	var sides: Array[PackedVector3Array] = [PackedVector3Array(), PackedVector3Array()]
-	for block in range(2):
-		var distance := chunk_start + 6.0 + block * 12.0
-		for side: int in [-1, 1]:
-			if absf(lane_distance_scale(distance, side) - 1.0) < 0.025 and (side == 1 or not _near_branch(distance, 13.0)):
-				var height := rng.randf_range(8.6, 14.0)
-				var size := Vector3(rng.randf_range(6.5, 10.0), height, rng.randf_range(7.5, 10.6))
-				var x := side * rng.randf_range(18.5, 22.0)
-				_prop(section, "Block", distance, x, height * 0.5 - 0.12, size, _facades[rng.randi_range(0, _facades.size() - 1)])
-				var wall := Vector3(x - side * (size.x * 0.5 - 0.05), rng.randf_range(7.9, height - 0.20), rng.randf_range(-2.2, 2.2))
-				sides[0 if side < 0 else 1].append(sample(distance) * wall)
-	if not sides[0].is_empty() and not sides[1].is_empty() and rng.randf() < 0.62:
-		_hanging_wire(section, "BuildingWire", sides[0][rng.randi_range(0, sides[0].size() - 1)],
-			sides[1][rng.randi_range(0, sides[1].size() - 1)], rng.randf_range(0.55, 1.30), 0.075)
+	for wire in _buildings.populate(section, index):
+		_hanging_wire(section, "BuildingWire", wire[0], wire[1], rng.randf_range(0.55, 1.10), 0.075)
 	var lamp_distance := chunk_start + 17.0
 	if not _near_branch(lamp_distance, 8.0):
 		for side: int in [-1, 1]:
 			var x := _lamp_x(lamp_distance, side)
 			var lamp := STREET_LAMP.instantiate() as Node3D
 			lamp.name = "LeftStreetLamp" if side < 0 else "RightStreetLamp"
-			lamp.transform = sample(lamp_distance, x).translated_local(Vector3.UP * 0.10)
+			lamp.transform = sample(lamp_distance, x).translated_local(Vector3.UP * SIDEWALK_Y)
 			lamp.rotate_object_local(Vector3.UP, -side * PI * 0.5)
 			section.add_child(lamp)
 			ModelParts.paint(lamp.get_node("Cube_015") as MeshInstance3D, 0, Color("404744"))
@@ -283,11 +298,27 @@ func _build_section(index: int) -> Node3D:
 	return section
 
 
+func _build_sidewalks(section: Node3D, start: float, end: float) -> void:
+	_ribbon(section, start, end, ROAD_EDGE, ROAD_EDGE + SIDEWALK_WIDTH, SIDEWALK_Y, _sidewalk, 1.0, 1.0)
+	var cursor := start
+	for encounter in _events.encounters:
+		if encounter.kind != CourseEvents.Kind.DRIFT:
+			continue
+		var gap_start := encounter.distance - BRANCH_SIDEWALK_EDGE
+		var gap_end := encounter.distance + BRANCH_SIDEWALK_EDGE
+		if gap_start >= end or gap_end <= cursor:
+			continue
+		if gap_start > cursor:
+			_ribbon(section, cursor, gap_start, -ROAD_EDGE - SIDEWALK_WIDTH, -ROAD_EDGE, SIDEWALK_Y, _sidewalk)
+		cursor = gap_end
+	if cursor < end:
+		_ribbon(section, cursor, end, -ROAD_EDGE - SIDEWALK_WIDTH, -ROAD_EDGE, SIDEWALK_Y, _sidewalk)
+
+
 func _markings(section: Node3D, chunk_start: float) -> void:
 	for offset in range(0, 24, 2):
 		var start := chunk_start + offset
 		if not _near_branch(start + 1.0, 5.1):
-			_ribbon(section, start, start + 2.0, -12.0, -7.30, 0.10, _sidewalk)
 			_ribbon(section, start, start + 2.0, -6.86, -6.76, 0.012, _paint)
 	for offset in range(0, 24, 4):
 		var start := chunk_start + offset
@@ -303,7 +334,7 @@ func _markings(section: Node3D, chunk_start: float) -> void:
 
 
 func _lamp_x(distance: float, side: int) -> float:
-	return _right_edge(distance) + 0.82 if side > 0 else -9.02
+	return sidewalk_lateral(distance, side, 0.82 if side > 0 else 1.72)
 
 
 func _build_guardrails(section: Node3D, chunk_start: float) -> void:
@@ -359,7 +390,7 @@ func _bus_stencil(section: Node3D, distance: float) -> void:
 	stencil.font_size = 82
 	stencil.pixel_size = 0.035
 	stencil.outline_size = 0
-	stencil.modulate = Color("e4b84e")
+	stencil.modulate = Color("ffbe13")
 	section.add_child(stencil)
 	stencil.transform = sample(distance, PARKING_X).translated_local(Vector3.UP * 0.022)
 	stencil.rotate_object_local(Vector3.RIGHT, -PI * 0.5)
@@ -383,7 +414,7 @@ func _hanging_wire(section: Node3D, cable_name: String, from: Vector3, to: Vecto
 	cable.name = cable_name
 	cable.mesh = mesh.commit()
 	cable.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	section.add_child(cable)
+	section.add_child(cable, true)
 
 
 func _near_branch(distance: float, radius: float) -> bool:
@@ -393,10 +424,24 @@ func _near_branch(distance: float, radius: float) -> bool:
 	return false
 
 
+func _branch_distances(include_possible: bool = false) -> PackedFloat32Array:
+	var distances := PackedFloat32Array()
+	for encounter in _events.encounters:
+		if encounter.kind == CourseEvents.Kind.DRIFT or (include_possible and encounter.kind in [
+			CourseEvents.Kind.LIGHT, CourseEvents.Kind.TURN_LEFT, CourseEvents.Kind.TURN_RIGHT,
+		]):
+			distances.append(encounter.distance)
+	return distances
+
+
 func _build_branch(section: Node3D, distance: float) -> void:
-	_prop(section, "SideStreet", distance, -47.2, -0.057, Vector3(82, 0.13, 9.6), _asphalt)
-	_prop(section, "SideWalk", distance - 5.83, -48.2, 0.02, Vector3(74, 0.16, 2.05), _sidewalk)
-	_prop(section, "SideWalk", distance + 5.83, -48.2, 0.02, Vector3(74, 0.16, 2.05), _sidewalk)
+	_prop(section, "SideStreet", distance, BRANCH_X, -0.057, Vector3(BRANCH_LENGTH, 0.13, BRANCH_WIDTH), _asphalt)
+	var walk_width := BRANCH_SIDEWALK_EDGE - BRANCH_WIDTH * 0.5
+	var walk_length := -ROAD_EDGE - (BRANCH_X - BRANCH_LENGTH * 0.5)
+	for side: int in [-1, 1]:
+		var walk_distance := distance + side * (BRANCH_SIDEWALK_EDGE - walk_width * 0.5)
+		_prop(section, "SideWalk", walk_distance, -ROAD_EDGE - walk_length * 0.5,
+			SIDEWALK_Y - 0.08, Vector3(walk_length, 0.16, walk_width), _sidewalk)
 	for x in [-79.0, -69.0, -59.0, -49.0, -39.0, -29.0, -19.0]:
 		_prop(section, "SideMark", distance, x, 0.017, Vector3(3.8, 0.014, 0.11), _paint)
 	var frame := sample(distance)
